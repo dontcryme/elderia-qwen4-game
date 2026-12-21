@@ -1,0 +1,404 @@
+/* ================= 5. GRASS (청크 스트리밍 + TSL 바람/상호작용) ================= */
+setProgress(0.64, '잔디 심는 중…');
+await tick();
+
+const GCELL = 34;
+const GRASS = {
+  count: Q.grass, ccX: undefined, ccZ: undefined,
+  aPos: null, aRotY: null, aScale: null, aPhase: null, aRand: null,
+  slotCell: new Int32Array(Q.grass), pending: [], geo: null, mat: null,
+};
+const GKEY = (cx, cz) => (cx + 1000) * 4096 + (cz + 1000);
+const GUNKEY = k => [Math.floor(k / 4096) - 1000, (k % 4096) - 1000];
+
+/* 잎 한 장: 단위 블레이드 (XY 평면, 높이 1) — 7정점 5삼각형 */
+const bladeGeo = new THREE.BufferGeometry();
+bladeGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+  -0.50, 0.00, 0.00,   0.50, 0.00, 0.00,
+  -0.30, 0.45, 0.07,   0.30, 0.45, 0.07,
+  -0.09, 0.80, 0.18,   0.09, 0.80, 0.18,
+   0.00, 1.00, 0.32,
+], 3));
+bladeGeo.setIndex([0,1,3, 0,3,2, 2,3,5, 2,5,4, 4,5,6]);
+bladeGeo.computeVertexNormals();
+
+{
+  const g = new THREE.InstancedBufferGeometry();
+  g.index = bladeGeo.index;
+  g.setAttribute('position', bladeGeo.attributes.position);
+  g.setAttribute('normal', bladeGeo.attributes.normal);
+  g.instanceCount = GRASS.count;
+  GRASS.aPos   = new THREE.InstancedBufferAttribute(new Float32Array(GRASS.count*3), 3);
+  GRASS.aRotY  = new THREE.InstancedBufferAttribute(new Float32Array(GRASS.count), 1);
+  GRASS.aScale = new THREE.InstancedBufferAttribute(new Float32Array(GRASS.count*2), 2);
+  GRASS.aPhase = new THREE.InstancedBufferAttribute(new Float32Array(GRASS.count), 1);
+  GRASS.aRand  = new THREE.InstancedBufferAttribute(new Float32Array(GRASS.count), 1);
+  g.setAttribute('aPos', GRASS.aPos);
+  g.setAttribute('aRotY', GRASS.aRotY);
+  g.setAttribute('aScale', GRASS.aScale);
+  g.setAttribute('aPhase', GRASS.aPhase);
+  g.setAttribute('aRand', GRASS.aRand);
+  GRASS.geo = g;
+}
+
+/* 잔디 TSL 재질 */
+const uWindDir = uniform(new THREE.Vector3(1, 0, 0.3));
+const uWindStr = uniform(1.0);
+const uBikePos = uniform(new THREE.Vector3(0, -9999, 0));
+const uBikeR   = uniform(2.3);
+const uBikeOn  = uniform(0.0);
+const grassMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+{
+  const aPosN = attribute('aPos', 'vec3');
+  const aRotN = attribute('aRotY', 'float');
+  const aSclN = attribute('aScale', 'vec2');
+  const aPhN  = attribute('aPhase', 'float');
+  const aRdN  = attribute('aRand', 'float');
+
+  grassMat.positionNode = Fn( () => {
+    const p = positionLocal;
+    const ca = cos(aRotN), sa = sin(aRotN);
+    // 스케일 + Y 회전
+    let q = vec3(p.x.mul(aSclN.x).mul(ca).add(p.z.mul(sa)), p.y.mul(aSclN.y), p.x.mul(sa.negate()).add(p.z.mul(ca)));
+    const t = CL(p.y, 0, 1), t2 = t.mul(t);
+    const wp = aPosN;
+    // 바람: 두 주파수 gust × 잎 끝일수록 크게
+    const gust = sin(time.mul(1.7).add(aPhN).add(wp.x.mul(0.14)).add(wp.z.mul(0.11))).mul(0.5)
+               .add(sin(time.mul(4.1).add(aPhN.mul(1.7))).mul(0.2)).add(0.68);
+    const bend = gust.mul(uWindStr).mul(0.36).mul(t2);
+    let off = vec3(uWindDir.x.mul(bend), F(0), uWindDir.z.mul(bend));
+    // 자전거 밀어내기
+    const dv = vec3(wp.x, 0, wp.z).sub(vec3(uBikePos.x, 0, uBikePos.z));
+    const db = dv.length();
+    const push = CL(float(1).sub(db.div(uBikeR)), 0, 1).mul(uBikeOn).mul(t2).mul(0.55);
+    off = off.add(dv.div(db.max(0.001)).mul(push).mul(vec3(1, 0.25, 1)));
+    // 카메라 원거리 collapses
+    const dcam = vec3(wp.x, 0, wp.z).sub(vec3(cameraPosition.x, 0, cameraPosition.z)).length();
+    const fade = float(1).sub(S(30, 43, dcam));
+    const alive = CL(fade, 0, 1).mul(CL(aSclN.y.mul(500), 0, 1));
+    return wp.add(q.add(off).mul(alive));
+  })();
+
+  grassMat.colorNode = Fn( () => {
+    const t = CL(positionLocal.y, 0, 1);
+    const root = color(0x39541F), tip = color(0x9CC25A), tipDry = color(0xC9BC68);
+    let c = LP(root, tip, CL(t.mul(1.2).add(aRdN.mul(0.22)), 0, 1));
+    c = LP(c, tipDry, CL(S(0.74, 0.94, aRdN).mul(t), 0, 1).mul(0.65));
+    c = c.mul(float(0.9).add(mx_noise_float(vec3(aPosN.x, 0, aPosN.z).mul(0.45), 0.16, 0)));
+    // 역광 서브서피스 근사
+    const toCam = vec3(cameraPosition.x, 0, cameraPosition.z).sub(vec3(aPosN.x, 0, aPosN.z)).normalize();
+    const back = CL(toCam.x.mul(-SUN_DIR.x).add(toCam.z.mul(-SUN_DIR.z)), 0, 1);
+    c = LP(c, color(0xD9E96E), back.mul(0.32).mul(t));
+    return c;
+  })();
+  grassMat.roughnessNode = F(0.86);
+  grassMat.metalnessNode = F(0);
+  grassMat.normalNode = Fn( () => {
+    const ca = cos(aRotN), sa = sin(aRotN);
+    const n = normalLocal;
+    return transformNormalToView(vec3(n.x.mul(ca).add(n.z.mul(sa)), n.y, n.x.mul(sa.negate()).add(n.z.mul(ca))).normalize());
+  })();
+}
+const grassMesh = new THREE.Mesh(GRASS.geo, grassMat);
+grassMesh.frustumCulled = false;
+grassMesh.receiveShadow = true;
+scene.add(grassMesh);
+
+/* 배치 validity: 높이/경사/도로/성 광장 제외 (지형 재질 규칙과 동일) */
+function grassSlotValid(x, z){
+  const h = getHeight(x, z);
+  if (h < 1.5 || h > 30) return false;
+  const rn = roadNear(x, z);
+  if (rn.i >= 0 && rn.d < 6.4) return false;
+  if (Math.hypot(x-CC.x, z-CC.y) < PLATEAU_R + 5) return false;
+  const e = 1.6;
+  const sx = (getHeight(x+e, z) - getHeight(x-e, z)) / (2*e);
+  const sz = (getHeight(x, z+e) - getHeight(x, z-e)) / (2*e);
+  if (sx*sx + sz*sz > 0.30) return false;
+  return true;
+}
+function fillGrassSlot(i, cx, cz){
+  const r = mulberry32((SEED ^ ((cx+7919)*73856093) ^ ((cz+104729)*19349663) ^ (i*83492791)) >>> 0);
+  const i3 = i*3, i2 = i*2;
+  let ok = false, x = 0, z = 0;
+  for (let k=0; k<7 && !ok; k++){
+    x = (cx + r()) * GCELL; z = (cz + r()) * GCELL;
+    ok = grassSlotValid(x, z);
+  }
+  if (ok){
+    GRASS.aPos.array[i3] = x;
+    GRASS.aPos.array[i3+1] = getHeight(x, z) - 0.04;
+    GRASS.aPos.array[i3+2] = z;
+    GRASS.aRotY.array[i] = r() * 6.2832;
+    GRASS.aScale.array[i2]   = 0.05 + r()*0.05;
+    GRASS.aScale.array[i2+1] = 0.42 + r()*0.55;
+    GRASS.aPhase.array[i] = r() * 6.2832;
+    GRASS.aRand.array[i] = r();
+  } else {
+    GRASS.aScale.array[i2] = 0; GRASS.aScale.array[i2+1] = 0;
+    GRASS.aPos.array[i3+1] = -9999;
+  }
+}
+function grassMarkDirty(){
+  GRASS.aPos.needsUpdate = GRASS.aRotY.needsUpdate = GRASS.aScale.needsUpdate =
+  GRASS.aPhase.needsUpdate = GRASS.aRand.needsUpdate = true;
+}
+async function grassInitInitial(){
+  const ccx = 0, ccz = 0; // island center (camera starts near center)
+  for (let i=0; i<GRASS.count; i++){
+    const ox = (i % 3) - 1, oy = (((i/3)|0) % 3) - 1;
+    GRASS.slotCell[i] = GKEY(ccx+ox, ccz+oy);
+  }
+  for (let i=0; i<GRASS.count; i++){
+    const [cx, cz] = GUNKEY(GRASS.slotCell[i]);
+    fillGrassSlot(i, cx, cz);
+    if ((i & 4095) === 0){ setProgress(0.64 + 0.1*i/GRASS.count, '잔디 배치 중…'); await tick(); }
+  }
+  grassMarkDirty();
+  GRASS.ccX = ccx; GRASS.ccZ = ccz;
+}
+function grassUpdate(camX, camZ){
+  const ccx = Math.floor(camX/GCELL), ccz = Math.floor(camZ/GCELL);
+  if (ccx === GRASS.ccX && ccz === GRASS.ccZ) return;
+  GRASS.ccX = ccx; GRASS.ccZ = ccz;
+  for (let i=0; i<GRASS.count; i++){
+    const [scx, scz] = GUNKEY(GRASS.slotCell[i]);
+    if (Math.abs(scx-ccx) > 1 || Math.abs(scz-ccz) > 1){
+      const ncx = ccx + ((rng()*3)|0) - 1, ncz = ccz + ((rng()*3)|0) - 1;
+      GRASS.slotCell[i] = GKEY(ncx, ncz);
+      GRASS.pending.push(i);
+    }
+  }
+}
+function grassProcessPending(budget = 3000){
+  let n = 0;
+  while (GRASS.pending.length && n < budget){
+    const i = GRASS.pending.pop();
+    const [cx, cz] = GUNKEY(GRASS.slotCell[i]);
+    fillGrassSlot(i, cx, cz);
+    n++;
+  }
+  if (n) grassMarkDirty();
+}
+
+/* ================= 6. TREES & ROCKS ================= */
+import { TreeGenerator, createTreeMaterial } from 'three/addons/generators/TreeGenerator.js';
+setProgress(0.76, '나무 생성 중…');
+await tick();
+
+const SPECIES = [
+  { name:'oak', bark:0x5A4632,
+    gen:{ seed:SEED+11, levels:4, children:[3,9,7], branchAngle:[40,52,60], lengthRatio:0.60,
+          trunkLength:6.2, trunkRadius:0.40, upPull:0.32, droop:0.06, rootFlare:0.7 },
+    leaf:{ tint:0x6FA33E, size:[0.7,1.15], count:480, crownY:0.78, crownR:4.6 } },
+  { name:'pine', bark:0x4A3828,
+    gen:{ seed:SEED+22, levels:5, children:[2,5,5], branchAngle:[52,62,70], lengthRatio:0.52,
+          trunkLength:8.5, trunkRadius:0.28, upPull:0.58, droop:0.015, rootFlare:0.6 },
+    leaf:{ tint:0x3E6B33, size:[0.55,0.88], count:380, crownY:0.66, crownR:3.1, cone:true } },
+  { name:'birch', bark:0x9A8F7A,
+    gen:{ seed:SEED+33, levels:4, children:[3,8,6], branchAngle:[36,48,56], lengthRatio:0.58,
+          trunkLength:7.2, trunkRadius:0.21, upPull:0.42, droop:0.05, rootFlare:0.4 },
+    leaf:{ tint:0x8FB84A, size:[0.6,1.0], count:360, crownY:0.74, crownR:3.8 } },
+];
+for (const sp of SPECIES){
+  const g = new TreeGenerator();
+  for (const k of Object.keys(sp.gen)){
+    const setter = 'set' + k[0].toUpperCase() + k.slice(1);
+    g[setter](sp.gen[k]);
+  }
+  const mesh = g.build();
+  sp.geo = mesh.geometry;
+  console.log(`[ELDERIA] tree ${sp.name}: ${sp.geo.attributes.position.count} verts`);
+  setProgress(0.78, `나무 생성: ${sp.name}`); await tick();
+}
+
+/* 배치: 숲 노이즈 군집 + 도로/성/해변 제외 */
+const treeSpots = [];
+for (let tries=0; tries<30000 && treeSpots.length<225; tries++){
+  const a = rng()*Math.PI*2, r = Math.sqrt(rng())*R_ISLAND*0.93;
+  const x = Math.cos(a)*r, z = Math.sin(a)*r;
+  const h = getHeight(x, z);
+  if (h < 2.4 || h > 30) continue;
+  const rn = roadNear(x, z); if (rn.i >= 0 && rn.d < 8.5) continue;
+  if (Math.hypot(x-CC.x, z-CC.y) < PLATEAU_R + 18) continue;
+  const e = 2.2;
+  const sx = (getHeight(x+e,z)-getHeight(x-e,z))/(2*e), sz = (getHeight(x,z+e)-getHeight(x,z-e))/(2*e);
+  if (sx*sx+sz*sz > 0.25) continue;
+  const forest = fbm(x*0.0062+55, z*0.0062+55, 3);
+  if (forest < 0.50 && rng() > 0.16) continue;
+  treeSpots.push({ x, h, z, sp:(rng()*3)|0, sc:0.72+rng()*0.72, rot:rng()*6.283 });
+}
+
+const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), upV = new THREE.Vector3(0,1,0);
+const pv = new THREE.Vector3(), sv = new THREE.Vector3();
+for (let si=0; si<SPECIES.length; si++){
+  const sp = SPECIES[si];
+  const sub = treeSpots.filter(t => t.sp === si);
+  if (!sub.length) continue;
+  const mat = createTreeMaterial({ barkColor: sp.bark });
+  // 줄기 바람 sway (미세)
+  mat.positionNode = Fn( () => {
+    const ph = fract(sin(float(instanceIndex).mul(12.9898)).mul(43758.5453)).mul(6.283);
+    const sw = sin(time.mul(1.35).add(ph)).mul(0.6).add(sin(time.mul(2.9).add(ph.mul(1.9))).mul(0.3));
+    const amt = CL(positionLocal.y.mul(0.055), 0, 1).pow(2).mul(sw).mul(0.055).mul(uWindStr);
+    return positionLocal.add(vec3(uWindDir.x.mul(amt), F(0), uWindDir.z.mul(amt)));
+  })();
+  const im = new THREE.InstancedMesh(sp.geo, mat, sub.length);
+  sub.forEach((t, i) => {
+    pv.set(t.x, t.h - 0.18, t.z); q4.setFromAxisAngle(upV, t.rot); sv.setScalar(t.sc);
+    m4.compose(pv, q4, sv); im.setMatrixAt(i, m4);
+  });
+  im.castShadow = true; im.receiveShadow = true;
+  scene.add(im);
+  sp.im = im; sp.sub = sub;
+}
+setProgress(0.84, '잎 심는 중…');
+await tick();
+
+/* 잎 카드: CanvasTexture 잎 모양 + alphaTest + 인스턴스 색 변이 + 바람 */
+function makeLeafTexture(){
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 64, 64);
+  g.beginPath();
+  g.moveTo(32, 2);
+  g.bezierCurveTo(59, 17, 59, 45, 32, 62);
+  g.bezierCurveTo(5, 45, 5, 17, 32, 2);
+  g.closePath();
+  const grad = g.createLinearGradient(0, 0, 0, 64);
+  grad.addColorStop(0, '#ffffff'); grad.addColorStop(1, '#dcdcdc');
+  g.fillStyle = grad; g.fill();
+  g.strokeStyle = 'rgba(125,125,125,0.5)'; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(32, 4); g.lineTo(32, 60); g.stroke();
+  g.lineWidth = 0.9;
+  for (let i=1; i<5; i++){
+    const y = 6 + i*11, w = 13 - i*1.6;
+    g.beginPath(); g.moveTo(32, y); g.lineTo(32-w, y+8); g.moveTo(32, y); g.lineTo(32+w, y+8); g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const leafTex = makeLeafTexture();
+const leafMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+const aTintN = attribute('aTint', 'vec3');
+leafMat.colorNode = Fn( () => {
+  const s = texture(leafTex, uv());
+  return vec4(s.rgb.mul(aTintN), s.a);
+})();
+leafMat.alphaTest = 0.42;
+leafMat.roughnessNode = F(0.82);
+leafMat.metalnessNode = F(0);
+leafMat.positionNode = Fn( () => {
+  const ph = fract(sin(float(instanceIndex).mul(12.9898)).mul(43758.5453)).mul(6.283);
+  const sw = sin(time.mul(1.7).add(ph)).mul(0.55).add(sin(time.mul(3.3).add(ph.mul(2.1))).mul(0.3));
+  const amt = sw.mul(0.055).mul(uWindStr);
+  return positionLocal.add(vec3(amt, amt.mul(0.35), amt.mul(0.7)));
+})();
+
+const leafSpots = [];
+const crownList = [];   // 떨어지는 잎 생성 위치
+{
+  const cBase = new THREE.Color();
+  const cardGeo = new THREE.PlaneGeometry(1, 1);
+  const tintArr = new Float32Array(treeSpots.length * 500 * 3); // 여유
+  let ti = 0;
+  for (const t of treeSpots){
+    const sp = SPECIES[t.sp];
+    const trunkH = sp.gen.trunkLength * t.sc;
+    const ccY = t.h + trunkH * sp.leaf.crownY;
+    const crownR = sp.leaf.crownR * (0.7 + t.sc*0.5);
+    crownList.push({ x:t.x, y:ccY, r:crownR });
+    const n = sp.leaf.count;
+    for (let k=0; k<n && ti < tintArr.length/3; k++){
+      let ox, oy, oz;
+      if (sp.leaf.cone){
+        const yn = Math.pow(rng(), 0.75);                 // 0 아래 → 1 정상
+        oy = yn;
+        const rr = (1 - yn*0.82) * crownR * Math.sqrt(rng()) * 1.05;
+        const aa = rng()*6.283;
+        ox = Math.cos(aa)*rr; oz = Math.sin(aa)*rr;
+      } else {
+        const rr = crownR * Math.cbrt(rng()) * (0.45 + 0.55*rng());
+        const th = rng()*6.283, phh = Math.acos(2*rng()-1);
+        ox = rr*Math.sin(phh)*Math.cos(th);
+        oy = 0.5 + 0.5*Math.cos(phh);
+        oz = rr*Math.sin(phh)*Math.sin(th);
+      }
+      cBase.setHex(sp.leaf.tint).offsetHSL((rng()-0.5)*0.05, (rng()-0.5)*0.16, (rng()-0.5)*0.15);
+      const s = (sp.leaf.size[0] + rng()*(sp.leaf.size[1]-sp.leaf.size[0])) * (0.8 + t.sc*0.4);
+      leafSpots.push({
+        x: t.x + ox*t.sc, y: ccY + (oy-0.5)*crownR*1.35*t.sc + crownR*0.2, z: t.z + oz*t.sc,
+        s, rx:(rng()-0.5)*0.9, ry:rng()*6.283,
+        r:cBase.r, g:cBase.g, b:cBase.b,
+      });
+      ti++;
+    }
+  }
+}
+{
+  const n = leafSpots.length;
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const tint = new THREE.InstancedBufferAttribute(new Float32Array(n*3), 3);
+  geo.setAttribute('aTint', tint);
+  const im = new THREE.InstancedMesh(geo, leafMat, n);
+  const eu = new THREE.Euler();
+  leafSpots.forEach((L, i) => {
+    pv.set(L.x, L.y, L.z);
+    eu.set(L.rx, L.ry, 0); q4.setFromEuler(eu);
+    sv.setScalar(L.s);
+    m4.compose(pv, q4, sv); im.setMatrixAt(i, m4);
+    tint.array[i*3] = L.r; tint.array[i*3+1] = L.g; tint.array[i*3+2] = L.b;
+  });
+  tint.needsUpdate = true;
+  im.castShadow = false; im.receiveShadow = true;
+  im.frustumCulled = false;
+  scene.add(im);
+}
+
+/* ---- 바위: detail 3 + 노이즈 변위 + TSL 바위 재질(이끼는 위면만) ---- */
+setProgress(0.88, '바위 놓는 중…');
+await tick();
+{
+  const rockGeo = new THREE.IcosahedronGeometry(1, 3);
+  const rp = rockGeo.attributes.position;
+  for (let i=0; i<rp.count; i++){
+    const x = rp.getX(i), y = rp.getY(i), z = rp.getZ(i);
+    const n = fbm(x*2.3+z*1.7+9, y*2.9+z*1.1+3, 3) - 0.5;
+    const s = 1 + n*0.62;
+    rp.setXYZ(i, x*s, y*s*0.74, z*s);
+  }
+  rockGeo.computeVertexNormals();
+  const rockMat = new THREE.MeshStandardNodeMaterial();
+  rockMat.colorNode = Fn( () => {
+    const pW = positionWorld;
+    const wor = mx_worley_noise_float(pW.mul(1.7));
+    const n = mx_fractal_noise_float(pW.mul(0.9), 3);
+    let c = LP(color(0x8B8578), color(0x5E574B), wor).mul(float(0.86).add(n.mul(0.28)));
+    const up = CL(normalWorld.y, 0, 1);
+    const mossM = CL(S(0.5, 0.85, up).mul(S(0.42, 0.68, n)), 0, 1).mul(0.7);
+    c = LP(c, color(0x5E7A3A), mossM);
+    return c;
+  })();
+  rockMat.roughnessNode = F(0.93);
+  rockMat.metalnessNode = F(0);
+  const rockSpots = [];
+  for (let tries=0; tries<9000 && rockSpots.length<80; tries++){
+    const a = rng()*6.283, r = Math.sqrt(rng())*R_ISLAND*0.98;
+    const x = Math.cos(a)*r, z = Math.sin(a)*r;
+    const h = getHeight(x, z);
+    if (h < 0.9) continue;
+    const rn = roadNear(x, z); if (rn.i >= 0 && rn.d < 7) continue;
+    if (Math.hypot(x-CC.x, z-CC.y) < PLATEAU_R + 8) continue;
+    rockSpots.push({ x, h, z, s:0.45+rng()*1.75, sy:0.55+rng()*0.6, rot:rng()*6.283 });
+  }
+  const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockSpots.length);
+  rockSpots.forEach((rk, i) => {
+    pv.set(rk.x, rk.h - 0.22*rk.s, rk.z); q4.setFromAxisAngle(upV, rk.rot); sv.set(rk.s, rk.s*rk.sy, rk.s);
+    m4.compose(pv, q4, sv); rocks.setMatrixAt(i, m4);
+  });
+  rocks.castShadow = rocks.receiveShadow = true;
+  scene.add(rocks);
+}
+setProgress(0.9, '식생 완료');
+await tick();

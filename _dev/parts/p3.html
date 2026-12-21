@@ -1,0 +1,147 @@
+/* ================= 4. TERRAIN & WATER ================= */
+setProgress(0.08, '도로 네트워크 구축…');
+buildRoads();
+PLATEAU_H = baseHeight(CC.x, CC.y);
+await tick();
+setProgress(0.1, '지형 데이터텍스처…');
+await bakeDataTextures();
+await tick();
+
+/* ---- TSL 헬퍼 (인자 순서 모호성 회피) ---- */
+const CL = (x, lo, hi) => x.min(hi).max(lo);
+const FS = v => (typeof v === 'number' ? float(v) : v);
+const S  = (e0, e1, x) => { const f0 = FS(e0), f1 = FS(e1); const t = CL(x.sub(f0).div(f1.sub(f0)), 0, 1); return t.mul(t).mul(float(3).sub(t.mul(2))); };
+const LP = (a, b, t) => a.add(b.sub(a).mul(t));
+const F = v => float(v);
+const V3 = (x, y, z) => vec3(x, y, z);
+
+/* ---- 지형 메시 ---- */
+const terrainGeo = new THREE.PlaneGeometry(WORLD, WORLD, TSEG, TSEG);
+terrainGeo.rotateX(-Math.PI/2);
+terrainGeo.deleteAttribute('uv');
+{
+  const pos = terrainGeo.attributes.position;
+  const W1 = TSEG + 1;
+  for (let j=0; j<=TSEG; j++){
+    for (let i=0; i<=TSEG; i++){
+      const idx = j*W1 + i;
+      pos.setY(idx, getHeight(pos.getX(idx), pos.getZ(idx)));
+    }
+    if ((j & 31) === 0){ setProgress(0.1 + 0.34*j/TSEG, '지형 생성 중…'); await tick(); }
+  }
+  pos.needsUpdate = true;
+  terrainGeo.computeVertexNormals();
+}
+
+/* ---- 지형 TSL 재질: 높이+경사 블렌딩, 절차적 색·노멀·거칠기, 도로 마스크 ---- */
+const terrainMat = new THREE.MeshStandardNodeMaterial();
+{
+  const uvcRoad = worldToTex(positionWorld.x, positionWorld.z);
+  const roadM = texture(rTex, uvcRoad).r;
+
+  // detal 노이즈 기반 범프 높이장
+  const bumpH = p => mx_fractal_noise_float(p.mul(1.35), 3).mul(0.55)
+                        .add(mx_noise_float(p.mul(5.7), 0.28, 0));
+  const e = 0.45;
+  const pW = positionWorld;
+  const bhx1 = bumpH(pW.add(V3(e,0,0))), bhx0 = bumpH(pW.add(V3(-e,0,0)));
+  const bhz1 = bumpH(pW.add(V3(0,0,e))), bhz0 = bumpH(pW.add(V3(0,0,-e)));
+  const gdx = bhx1.sub(bhx0).div(2*e);
+  const gdz = bhz1.sub(bhz0).div(2*e);
+
+  // zone masks
+  const n1 = mx_fractal_noise_float(pW.mul(0.021), 3);            // 0..1 넓은 변화
+  const n2 = mx_noise_float(pW.mul(0.33), 0.5, 0);                 // ±0.25 잔깨진
+  const n3 = mx_fractal_noise_float(pW.mul(0.0045).add(31.7), 2);  // 지역 건조도
+  const wor = mx_worley_noise_float(pW.mul(0.21));                 // 바위 셀
+
+  const slope = float(1).sub(normalWorld.y);
+  const gM = S(1.5, 3.2, pW.y.add(n2.mul(1.6)));                   // 모래→잔디
+  const rM = S(0.40, 0.66, slope.add(n2.mul(0.10))).max(S(24, 31, pW.y)); // 경사/고도→바위
+  const sM = S(33, 38, pW.y.add(n1.mul(4))).mul(float(1).sub(S(0.42, 0.58, slope))); // 눈
+  const wetM = S(1.3, 0.1, pW.y.add(n2.mul(0.4)));                 // 물가 젖은 모래
+
+  terrainMat.colorNode = Fn( () => {
+    const sandDry = color(0xDCC394), sandWet = color(0xA28A5C);
+    const grassA = color(0x55813A), grassB = color(0x83AC4C), grassDryC = color(0xB0A85E);
+    let c = LP(sandWet, sandDry, S(0.1, 1.9, pW.y.add(n2.mul(0.6))));
+    const grassCol = LP(grassA, grassB, n1).mul(float(0.92).add(n2.mul(0.16)));
+    const dryPatch = S(0.60, 0.78, n3).mul(0.55);
+    c = LP(c, LP(grassCol, grassDryC, dryPatch), gM);
+    const rockCol = LP(color(0x8A8378), color(0x675F53), wor);
+    c = LP(c, rockCol.mul(float(0.9).add(n2.mul(0.2))), rM);
+    c = LP(c, color(0xE9EDF0).mul(float(0.94).add(n1.mul(0.1))), sM);
+    // 도로: 다진 흙
+    const roadCol = color(0x9A7B52).mul(float(0.95).add(mx_noise_float(pW.mul(vec3(1.6, 1.6, 2.4)), 0.09, 0)));
+    c = LP(c, roadCol, CL(roadM.mul(1.15), 0, 1).mul(float(0.94)));
+    return c;
+  })();
+
+  terrainMat.roughnessNode = Fn( () => {
+    let r = F(0.93);
+    r = LP(r, F(0.80), rM);
+    r = LP(r, F(0.62), S(2.2, 0.6, pW.y));          // 젖은 모래
+    r = LP(r, F(0.55), sM);
+    r = LP(r, F(0.72), CL(roadM.mul(1.15), 0, 1));  // 다진 도로
+    return r;
+  })();
+  terrainMat.metalnessNode = F(0);
+
+  const bumpSt = LP(F(0.5), F(1.15), rM);
+  terrainMat.normalNode = transformNormalToView(
+    normalWorld.add(V3(gdx.mul(bumpSt.mul(-1)), F(0), gdz.mul(bumpSt.mul(-1)))).normalize()
+  );
+}
+const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+terrain.castShadow = true;
+terrain.receiveShadow = true;
+scene.add(terrain);
+setProgress(0.5, '지형 재질 완료');
+await tick();
+
+/* ---- 바다: 불투명, 수심 색 + 해안 거품 + 2겹 흐르는 노멀 ---- */
+{
+  const waterGeo = new THREE.PlaneGeometry(6000, 6000, 96, 96);
+  waterGeo.rotateX(-Math.PI/2);
+  const waterMat = new THREE.MeshStandardNodeMaterial();
+  waterMat.side = THREE.FrontSide;
+
+  const wvH = p => mx_noise_float(p.mul(0.085).add(V3(time.mul(0.5), 0, time.mul(0.34))), 0.6, 0)
+                       .add(mx_noise_float(p.mul(0.021).sub(V3(time.mul(0.16), 0, time.mul(0.11))), 0.95, 0));
+  const we = 0.7;
+  const wpW = positionWorld;
+  const wdx = wvH(wpW.add(V3(we,0,0))).sub(wvH(wpW.add(V3(-we,0,0)))).div(2*we);
+  const wdz = wvH(wpW.add(V3(0,0,we))).sub(wvH(wpW.add(V3(0,0,-we)))).div(2*we);
+
+  waterMat.colorNode = Fn( () => {
+    const uvc = worldToTex(wpW.x, wpW.z);
+    const terrH = texture(hTex, uvc).r.mul(F(H_MAX-H_MIN)).add(F(H_MIN));
+    const depth = terrH.mul(-1);                       // 해저 아래 양수
+    const shallow = S(7.5, 0.3, depth);
+    let c = LP(color(0x11395C), color(0x2F948B), shallow);
+    c = LP(c, color(0x1D5E77), S(30, 4, depth).mul(0.4)); // 중간 수심 톤
+    // 해안 거품: 얕은 대역 × 움직이는 노이즈
+    const foamN = mx_noise_float(wpW.mul(0.55).add(V3(time.mul(0.4), 0, time.mul(0.26))), 0.5, 0.5);
+    const foam = CL(S(1.6, 0.12, depth.add(mx_noise_float(wpW.mul(0.13), 0.3, 0))), 0, 1)
+                 .mul(S(0.38, 0.72, foamN));
+    c = LP(c, color(0xF4F0E4), CL(foam.mul(0.9), 0, 1));
+    return c;
+  })();
+  waterMat.roughnessNode = F(0.075).add(mx_noise_float(wpW.mul(0.2).add(time.mul(0.3)), 0.05, 0));
+  waterMat.metalnessNode = F(0);
+  waterMat.normalNode = transformNormalToView(
+    normalWorld.add(V3(wdx.mul(-3.2), F(0), wdz.mul(-3.2))).normalize()
+  );
+  waterMat.positionNode = Fn( () => {
+    const p = positionLocal;
+    const w = sin(p.x.mul(0.019).add(time.mul(0.8))).mul(cos(p.z.mul(0.016).sub(time.mul(0.62)))).mul(0.17);
+    return p.add(V3(F(0), w, F(0)));
+  })();
+
+  const water = new THREE.Mesh(waterGeo, waterMat);
+  water.position.y = 0;
+  water.receiveShadow = true;
+  scene.add(water);
+}
+setProgress(0.62, '바다 준비 완료');
+await tick();

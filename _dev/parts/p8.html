@@ -1,0 +1,26 @@
+/* ================= 10. POST PROCESSING ================= */
+import { renderOutput } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+
+let renderPipeline = null;
+if (Q.post){
+  try {
+    renderPipeline = new THREE.RenderPipeline(renderer);
+    const scenePass = pass(scene, camera);
+    const sceneColor = scenePass.getTextureNode();
+    const bloomPass = bloom(sceneColor);
+    bloomPass.threshold.value = 10.0;
+    bloomPass.strength.value = 0.15;
+    bloomPass.radius.value = 0.35;
+    renderPipeline.outputColorTransform = false;      // renderOutput이 톤매핑+색공간 처리
+    const outPass = renderOutput(sceneColor.add(bloomPass));
+    renderPipeline.outputNode = fxaa(outPass);
+    console.log('[ELDERIA] post: bloom + fxaa ON');
+  } catch (e){
+    renderPipeline = null;
+    console.warn('[ELDERIA] post-processing failed → direct render:', e && e.message);
+  }
+} else {
+  console.log('[ELDERIA] post: OFF (Q.post=false)');
+}

@@ -1,0 +1,298 @@
+/* ================= 9. FLOCKS (오리 떼 V자 boids + 익룡 선회) ================= */
+setProgress(0.97, '오리들을 데려오는 중…');
+await tick();
+
+const dV1 = new THREE.Vector3(), dV2 = new THREE.Vector3(), dV3 = new THREE.Vector3();
+const dQ1 = new THREE.Quaternion(), dE1 = new THREE.Euler(), dM1 = new THREE.Matrix4();
+const dUP = new THREE.Vector3(0, 1, 0);
+
+/* ---- 절차적 오리 모델 (본체/머리+목/부리/날개 L·R) ---- */
+function duckBodyGeo(){
+  const parts = [];
+  const body = new THREE.SphereGeometry(0.30, 16, 12);
+  body.scale(0.85, 0.80, 1.45);
+  parts.push(body);
+  const tail = new THREE.ConeGeometry(0.11, 0.30, 10);
+  tail.rotateX(-Math.PI/2 - 0.5);                    // 뒤쪽 위로
+  tail.translate(0, 0.07, -0.46);
+  parts.push(tail);
+  return mergeGeometries(parts, false);
+}
+function duckHeadGeo(){
+  const parts = [];
+  const neck = new THREE.CylinderGeometry(0.055, 0.075, 0.28, 10);
+  neck.rotateX(0.22);
+  neck.translate(0, 0.25, 0.27);
+  parts.push(neck);
+  const head = new THREE.SphereGeometry(0.105, 14, 10);
+  head.translate(0, 0.415, 0.315);
+  parts.push(head);
+  return mergeGeometries(parts, false);
+}
+function duckBeakGeo(){
+  const beak = new THREE.ConeGeometry(0.055, 0.21, 10);
+  beak.scale(1, 1, 0.62);
+  beak.rotateX(Math.PI/2 + 0.12);
+  beak.translate(0, 0.40, 0.46);
+  return beak;
+}
+function duckWingGeo(side){                           // side +1: 오른쪽(+x), -1: 왼쪽
+  const w = new THREE.PlaneGeometry(0.55, 0.26, 8, 3);
+  w.rotateX(-Math.PI/2);                             // xz 평면 (코드는 z방향)
+  w.translate(0.295, 0, 0);                          // 뿌리를 원점에 가깝게
+  const pos = w.attributes.position;
+  for (let i=0; i<pos.count; i++){
+    const x = pos.getX(i)*side, z = pos.getZ(i);
+    const taper = 1 - 0.52*clamp(Math.abs(x), 0, 0.55)/0.55;   // 날개끝으로 갈수록 좁게
+    pos.setZ(i, z*taper);
+    pos.setX(i, x);
+  }
+  w.computeVertexNormals();
+  return w;
+}
+
+const DUCK_N = 44;
+const duckBodyMat = new THREE.MeshStandardNodeMaterial();
+duckBodyMat.colorNode = color(0x8F8B80).mul(float(0.9).add(mx_fractal_noise_float(positionWorld.mul(5.0), 2).mul(0.18)));
+duckBodyMat.roughnessNode = F(0.85); duckBodyMat.metalnessNode = F(0);
+const duckHeadMat = new THREE.MeshStandardNodeMaterial();
+duckHeadMat.colorNode = Fn( () => {
+  const y = positionLocal.y;
+  const band = CL(float(1).sub(S(0.030, 0.062, y.sub(0.185).abs())), 0, 1);   // 흰 목띠
+  let c = LP(color(0x2E5B33), color(0xF2EFE4), band);
+  return c.mul(float(0.93).add(mx_noise_float(positionLocal.mul(9.0), 0.06, 0)));
+})();
+duckHeadMat.roughnessNode = F(0.7); duckHeadMat.metalnessNode = F(0);
+const duckBeakMat = new THREE.MeshStandardNodeMaterial();
+duckBeakMat.colorNode = color(0xE0A23C); duckBeakMat.roughnessNode = F(0.55); duckBeakMat.metalnessNode = F(0);
+
+function wingMat(sign){
+  const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  m.colorNode = Fn( () => {
+    const t = CL(positionLocal.x.abs(), 0, 0.57).div(0.57);
+    let c = LP(color(0x9A968A), color(0x4A463C), S(0.55, 1.0, t));            // 끝이 어둡게
+    return c.mul(float(0.92).add(mx_noise_float(positionLocal.mul(7.0), 0.07, 0)));
+  })();
+  m.roughnessNode = F(0.85); m.metalnessNode = F(0);
+  m.positionNode = Fn( () => {
+    const p = positionLocal;
+    const ph = fract(sin(float(instanceIndex).mul(12.9898)).mul(43758.5453)).mul(6.283);
+    const w = CL(p.x.abs(), 0, 0.55).div(0.55);
+    const A = sin(time.mul(7.6).add(ph)).mul(0.55).add(0.10).mul(w).mul(sign);
+    const cA = cos(A), sA = sin(A);
+    return vec3(p.x.mul(cA).sub(p.y.mul(sA)), p.x.mul(sA).add(p.y.mul(cA)), p.z);   // z축 기준 날갯짓
+  })();
+  return m;
+}
+
+const duckMeshes = [];
+{
+  const defs = [
+    [duckBodyGeo(), duckBodyMat],
+    [duckHeadGeo(), duckHeadMat],
+    [duckBeakGeo(), duckBeakMat],
+    [duckWingGeo(1), wingMat(1)],
+    [duckWingGeo(-1), wingMat(-1)],
+  ];
+  for (const [geo, mat] of defs){
+    const im = new THREE.InstancedMesh(geo, mat, DUCK_N);
+    im.castShadow = true;
+    im.frustumCulled = false;
+    scene.add(im);
+    duckMeshes.push(im);
+  }
+}
+
+/* ---- boids 상태: V자 슬롯 추종 + 분리 + 회피 ---- */
+const dPos = new Float32Array(DUCK_N*3), dVel = new Float32Array(DUCK_N*3);
+const duckPhase = new Float32Array(DUCK_N);
+{
+  const a0 = 0.6;
+  for (let i=0; i<DUCK_N; i++){
+    const row = Math.ceil((i+1)/2), sgn = (i%2 ? -1 : 1);
+    const fwd = [-Math.sin(a0), 0, Math.cos(a0)];                 // 원궤도 접선
+    const rgt = [fwd[2], 0, -fwd[0]];
+    dPos[i*3]   = Math.cos(a0)*205 - fwd[0]*row*1.7 + rgt[0]*sgn*row*1.45;
+    dPos[i*3+1] = 24 + R(-2, 2);
+    dPos[i*3+2] = Math.sin(a0)*205 - fwd[2]*row*1.7 + rgt[2]*sgn*row*1.45;
+    dVel[i*3] = fwd[0]*7; dVel[i*3+1] = 0; dVel[i*3+2] = fwd[2]*7;
+    duckPhase[i] = R(0, 6.28);
+  }
+}
+let duckT = 0;
+const _dFwd = new THREE.Vector3(), _dRgt = new THREE.Vector3(), _dSlot = new THREE.Vector3();
+const _dAcc = new THREE.Vector3(), _dSep = new THREE.Vector3(), _dFlee = new THREE.Vector3();
+
+function updateDucks(dt){
+  duckT += dt;
+  const wa = 7.0/205;                                 // 각속도 (7 m/s 순행)
+  const la = duckT*wa + 0.6;
+  _dFwd.set(-Math.sin(la), 0, Math.cos(la));          // 리더 접선
+  _dRgt.set(_dFwd.z, 0, -_dFwd.x);
+  const lx = Math.cos(la)*205, lz = Math.sin(la)*205;
+  const ly = 24 + Math.sin(duckT*0.23)*5;
+
+  for (let i=0; i<DUCK_N; i++){
+    const i3 = i*3;
+    const px = dPos[i3], py = dPos[i3+1], pz = dPos[i3+2];
+    _dAcc.set(0, 0, 0);
+
+    // V자 슬롯 추종
+    const row = Math.ceil((i+1)/2), sgn = (i%2 ? -1 : 1);
+    _dSlot.set(lx - _dFwd.x*row*1.7 + _dRgt.x*sgn*row*1.45,
+               ly + Math.sin(duckT*1.3 + duckPhase[i])*0.8,
+               lz - _dFwd.z*row*1.7 + _dRgt.z*sgn*row*1.45);
+    _dAcc.addScaledVector(dV1.copy(_dSlot).sub(dV2.set(px, py, pz)), 0.85);
+
+    // 분리 (반경 2.2m)
+    _dSep.set(0, 0, 0);
+    for (let j=0; j<DUCK_N; j++){
+      if (j === i) continue;
+      const j3 = j*3;
+      const dx = px - dPos[j3], dy = py - dPos[j3+1], dz = pz - dPos[j3+2];
+      const d2 = dx*dx + dy*dy + dz*dz;
+      if (d2 < 4.84 && d2 > 1e-4){
+        const d = Math.sqrt(d2), f = (1 - d/2.2)*1.7/d;
+        _dSep.x += dx*f; _dSep.y += dy*f*0.5; _dSep.z += dz*f;
+      }
+    }
+    _dAcc.add(_dSep);
+
+    // 카메라(플레이어) 회피
+    _dFlee.set(px - camera.position.x, py - camera.position.y, pz - camera.position.z);
+    const fd = _dFlee.length();
+    if (fd < Q.duckDist && fd > 0.01) _dAcc.addScaledVector(_dFlee.normalize(), (Q.duckDist - fd)*0.55);
+
+    // 지형 위 유지
+    const groundY = getHeight(px, pz);
+    if (py < groundY + 8) _dAcc.y += (groundY + 8 - py)*2.2;
+
+    // 적분
+    let vx = dVel[i3] + _dAcc.x*dt, vy = dVel[i3+1] + _dAcc.y*dt, vz = dVel[i3+2] + _dAcc.z*dt;
+    const sp = Math.sqrt(vx*vx + vy*vy + vz*vz) || 1e-4;
+    const spC = clamp(sp, 3.2, 12.5);
+    dVel[i3] = vx/sp*spC; dVel[i3+1] = vy/sp*spC; dVel[i3+2] = vz/sp*spC;
+    dPos[i3] += dVel[i3]*dt; dPos[i3+1] += dVel[i3+1]*dt; dPos[i3+2] += dVel[i3+2]*dt;
+
+    // 인스턴스 매트릭스 (5개 메시 공유)
+    const yaw = Math.atan2(dVel[i3], dVel[i3+2]);
+    const pitch = -clamp(dVel[i3+1]/spC, -1, 1)*0.65;
+    dE1.set(pitch, yaw, 0, 'YXZ');
+    dQ1.setFromEuler(dE1);
+    dV3.setScalar(1);
+    dM1.compose(dV2.set(dPos[i3], dPos[i3+1], dPos[i3+2]), dQ1, dV3);
+    for (const im of duckMeshes) im.setMatrixAt(i, dM1);
+  }
+  for (const im of duckMeshes) im.instanceMatrix.needsUpdate = true;
+}
+
+/* ---- 익룡 2기: 고공 CatmullRom 선회 + 뱅킹 + 간헐 날갯짓 ---- */
+const pteroCurvePts = [];
+{
+  const pr = mulberry32(SEED ^ 0x5EED);
+  for (let i=0; i<10; i++){
+    const a = i/10*6.2832;
+    const rr = 250 + pr()*130;
+    pteroCurvePts.push(new THREE.Vector3(Math.cos(a)*rr, 100 + pr()*55, Math.sin(a)*rr));
+  }
+}
+const pteroCurve = new THREE.CatmullRomCurve3(pteroCurvePts, true, 'catmullrom', 0.5);
+const PTERO_LEN = pteroCurve.getLength();
+
+const pteroBodyMat = new THREE.MeshStandardNodeMaterial();
+pteroBodyMat.colorNode = color(0x4A3B33).mul(float(0.9).add(mx_fractal_noise_float(positionWorld.mul(2.0), 3).mul(0.2)));
+pteroBodyMat.roughnessNode = F(0.88); pteroBodyMat.metalnessNode = F(0);
+const pteroWingMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+{
+  const pW = positionWorld;
+  pteroWingMat.colorNode = Fn( () => {
+    let c = LP(color(0x6E4A3A), color(0x54382C), mx_fractal_noise_float(pW.mul(0.8), 3));
+    // 역광 투과근사: 태양을 등지고 볼 때 붉게
+    const vd = vec3(cameraPosition.x, cameraPosition.y, cameraPosition.z).sub(pW).normalize();
+    const back = CL(vd.x.mul(-SUN_DIR.x).add(vd.y.mul(-SUN_DIR.y)).add(vd.z.mul(-SUN_DIR.z)), 0, 1);
+    c = LP(c, color(0xC4502E), back.mul(0.55));
+    return c;
+  })();
+  pteroWingMat.roughnessNode = F(0.82); pteroWingMat.metalnessNode = F(0);
+  pteroWingMat.positionNode = Fn( () => {
+    const p = positionLocal;
+    const w = CL(p.x.abs(), 0, 3.5).div(3.5);
+    const ph = pW.x.mul(0.07).add(pW.z.mul(0.05));
+    const env = CL(sin(time.mul(0.19).add(ph)).mul(1.6), 0.12, 1.0);        // 대부분 활공
+    const dy = sin(time.mul(1.15).add(ph)).mul(0.34).mul(env).mul(w).mul(w).mul(1.7);
+    return p.add(V3(F(0), dy, F(0)));
+  })();
+}
+
+function pteroBodyGeo(){
+  const parts = [];
+  const body = new THREE.SphereGeometry(0.42, 14, 10);
+  body.scale(0.8, 0.75, 1.9);
+  parts.push(body);
+  const neck = new THREE.CylinderGeometry(0.085, 0.13, 0.75, 8);
+  neck.rotateX(Math.PI/2 - 0.25);
+  neck.translate(0, 0.14, 0.95);
+  parts.push(neck);
+  const head = new THREE.ConeGeometry(0.13, 0.9, 10);
+  head.rotateX(Math.PI/2 + 0.1);
+  head.translate(0, 0.26, 1.62);
+  parts.push(head);
+  const crest = new THREE.ConeGeometry(0.085, 0.6, 8);
+  crest.rotateX(-0.9);
+  crest.translate(-0.0, 0.44, 1.30);
+  parts.push(crest);
+  return mergeGeometries(parts, false);
+}
+function pteroWingGeo(){
+  // 어깨→팔꿈치→손목→네 번째 손가락 + 몸통/발목 연결 막
+  const V = {
+    sh:  [ 0.30, 0.06,  0.45], el: [ 1.55, 0.24,  0.12], wr: [ 2.55, 0.17, -0.28],
+    fi:  [ 3.55, 0.10, -1.00], bs: [ 0.28,-0.14, -0.55], an: [ 0.30,-0.12, -1.15],
+  };
+  const tri = [];
+  const push = (a, b, c) => tri.push(...a, ...b, ...c);
+  for (const s of [1, -1]){
+    const m = v => [v[0]*s, v[1], v[2]];
+    push(m(V.sh), m(V.el), m(V.wr));
+    push(m(V.sh), m(V.wr), m(V.bs));
+    push(m(V.wr), m(V.fi), m(V.an));
+    push(m(V.wr), m(V.an), m(V.bs));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(tri, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+const pteros = [];
+{
+  const bodyGeo = pteroBodyGeo(), wingGeo = pteroWingGeo();
+  for (let i=0; i<2; i++){
+    const grp = new THREE.Group();
+    const bm = new THREE.Mesh(bodyGeo, pteroBodyMat); bm.castShadow = true;
+    const wm = new THREE.Mesh(wingGeo, pteroWingMat); wm.castShadow = true;
+    grp.add(bm, wm);
+    grp.scale.setScalar(1.65);
+    scene.add(grp);
+    pteros.push({ grp, s: i*0.5 + R(0, 0.2), speed: 23 + i*4, prevTan: new THREE.Vector3(0,0,1) });
+  }
+}
+const _pPos = new THREE.Vector3(), _pTan = new THREE.Vector3(), _pLook = new THREE.Vector3();
+function updatePteranodons(dt){
+  for (const pt of pteros){
+    pt.s = (pt.s + pt.speed*dt/PTERO_LEN) % 1;
+    pteroCurve.getPointAt(pt.s, _pPos);
+    pteroCurve.getTangentAt(pt.s, _pTan);
+    pt.grp.position.copy(_pPos);
+    _pLook.copy(_pPos).add(_pTan);
+    pt.grp.lookAt(_pLook);                              // mesh 기준 +z가 진행방향
+    // 선회 뱅킹: 접선 변화율
+    const turn = pt.prevTan.x*_pTan.z - pt.prevTan.z*_pTan.x;   // y성분 회전 근사
+    const bank = clamp(-turn*pt.speed*0.10, -0.55, 0.55);
+    pt.grp.rotateZ(bank);
+    pt.prevTan.copy(_pTan);
+  }
+}
+
+setProgress(0.98, '익룡이 이륙');
+await tick();

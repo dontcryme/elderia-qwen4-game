@@ -1,0 +1,105 @@
+/* ================= 11. MAIN LOOP ================= */
+const clock = new THREE.Clock();
+const viewFocus = new THREE.Vector2(0, 0);
+let camMode = 'intro';                 // 'intro' | 'ride' | 'test'
+let introT = R(0, 200);
+let readyFrames = 0;
+
+/* ---- 테스트 카메라 (가이드 17.3): 0 원경 / 1 성 앞 지면 / 2 숲 가장자리 지면 ---- */
+const camParam = URLP.get('cam');
+if (camParam !== null && camParam !== ''){
+  camMode = 'test';
+  const ci = parseInt(camParam, 10) || 0;
+  if (ci === 0){
+    camera.position.set(312, 128, 336);
+    camera.lookAt(0, 26, -34);
+    viewFocus.set(0, -20);
+  } else if (ci === 1){
+    const x = 9, z = -20;
+    camera.position.set(x, getHeight(x, z) + 1.65, z);
+    camera.lookAt(CC.x, PLATEAU_H + 9, CC.y + 4);
+    viewFocus.set(x, z);
+  } else {
+    const fr = mulberry32((SEED + 99991) >>> 0);
+    let fx = 60, fz = 160;
+    for (let t=0; t<6000; t++){
+      const a = fr()*6.2832, r = 120 + fr()*260;
+      const x = Math.cos(a)*r, z = Math.sin(a)*r;
+      const h = getHeight(x, z);
+      if (h < 3 || h > 28) continue;
+      if (fbm(x*0.0062+55, z*0.0062+55, 3) < 0.55) continue;
+      if (Math.hypot(x-CC.x, z-CC.y) < 70) continue;
+      fx = x; fz = z; break;
+    }
+    camera.position.set(fx, getHeight(fx, fz) + 1.65, fz);
+    camera.lookAt(CC.x, PLATEAU_H + 8, CC.y);
+    viewFocus.set(fx, fz);
+  }
+  camera.fov = 58;
+  camera.updateProjectionMatrix();
+}
+
+/* ---- 인트로 → 라이딩 전환 ---- */
+const titleEl = document.getElementById('title');
+const hintEl = document.getElementById('hint');
+function startRide(){
+  if (camMode !== 'intro') return;
+  camMode = 'ride';
+  titleEl.classList.add('fade');
+  hintEl.style.opacity = '1';
+}
+renderer.domElement.addEventListener('click', startRide);
+window.addEventListener('keydown', () => { startRide(); });
+
+/* ---- 프레임 ---- */
+function renderFrame(){
+  const dt = Math.min(clock.getDelta(), 0.05);
+  updateWind(dt);
+  uWindStr.value = wind.strength;
+  uWindDir.value.copy(wind.dir);
+
+  if (camMode === 'ride'){
+    updateRider(dt);
+    updateRideCamera(dt);
+    viewFocus.set(rider.pos.x, rider.pos.z);
+  } else if (camMode === 'intro'){
+    introT += dt;
+    const a = introT*0.045;
+    camera.position.set(Math.cos(a)*445, 126 + Math.sin(introT*0.11)*16, Math.sin(a)*445);
+    camera.lookAt(0, 24, -30);
+    viewFocus.set(camera.position.x*0.15, camera.position.z*0.15);
+    uBikeOn.value = 0;
+  }
+  updateSunFocus(viewFocus.x, viewFocus.y);
+  grassUpdate(viewFocus.x, viewFocus.y);
+  grassProcessPending(2600);
+  updateDucks(dt);
+  updatePteranodons(dt);
+  updateHUD(dt, camMode === 'ride' ? ` · ${Math.round(Math.abs(rider.speed)*3.6)} km/h` : '');
+
+  if (renderPipeline) renderPipeline.render();
+  else renderer.render(scene, camera);
+
+  if (readyFrames < 5){
+    readyFrames++;
+    if (readyFrames === 4){
+      window.__READY = true;
+      document.getElementById('loading').classList.add('fade');
+      if (camMode === 'intro') titleEl.classList.remove('fade');
+      console.log('[ELDERIA] __READY');
+    }
+  }
+}
+renderer.setAnimationLoop(renderFrame);
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+setProgress(1.0, '완료');
+console.log('[ELDERIA] boot complete | seed', SEED, '| preset', Q.name);
+</script>
+</body>
+</html>

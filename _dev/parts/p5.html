@@ -1,0 +1,330 @@
+/* ================= 7. CASTLE & VILLAGE ================= */
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+setProgress(0.9, '성벽 돌을 쌓는 중…');
+await tick();
+
+const CY = PLATEAU_H - 0.6;                 // 성 광장 바닥 (기단은 slightly 묻힘)
+const CW = { x: CC.x, z: CC.y };            // 성 중심
+const HALF = 19;                            // 광장 반폭 (코너 탑은 ±HALF)
+
+/* ---- TSL 벽돌 재질 팩토리 (월드좌표 엇갈린 적돌 + 줄눈 + 풍화) ---- */
+function brickMaterial(opt){
+  const m = new THREE.MeshStandardNodeMaterial();
+  const BH = float(opt.bh), BL = float(opt.bl);
+  const pW = positionWorld;
+  const row = pW.y.div(BH).floor();
+  const stagger = row.mod(float(2)).mul(float(0.5));
+  const nA = normalWorld.abs();
+  const axW = S(0.42, 0.58, nA.x);                       // x-정면 벽 가중 (u = z)
+  const u = pW.x.mul(float(1).sub(axW)).add(pW.z.mul(axW));
+  const mAt = (uu, vv) => {
+    const du = uu.mod(BL), dv = vv.mod(BH);
+    const ed = du.min(BL.sub(du)).min(dv.min(BH.sub(dv)));
+    return float(1).sub(S(float(0), opt.mortar, ed));
+  };
+  const eu = 0.06;
+  const dmdu = mAt(u.add(eu), pW.y).sub(mAt(u.sub(eu), pW.y)).div(2*eu);
+  const dmdv = mAt(u, pW.y.add(eu)).sub(mAt(u, pW.y.sub(eu))).div(2*eu);
+  const bhash = mx_noise_float(vec3(u.div(BL).floor(), row, float(7.3)).mul(0.618), 0.62, 0);
+
+  m.colorNode = Fn( () => {
+    let c = LP(opt.colA, opt.colB, bhash);
+    const fine = mx_fractal_noise_float(pW.mul(opt.fineScale), 3);
+    c = c.mul(float(0.93).add(fine.mul(0.14)));
+    c = LP(c, opt.mortarCol, CL(mAt(u, pW.y).mul(1.05), 0, 1));
+    // 풍화: 아래 어둡고 이끼, 위면 이끼, 세로 빗물 얼룩
+    const lowM = S(opt.baseY + opt.lowH, opt.baseY + 0.5, pW.y);
+    const upM = S(0.55, 0.92, normalWorld.y);
+    const mossN = mx_fractal_noise_float(pW.mul(0.85), 3);
+    const moss = CL(lowM.mul(opt.mossAmt).add(upM.mul(S(0.56, 0.8, mossN).mul(opt.mossAmt*0.9))), 0, 1);
+    c = LP(c, opt.mossCol, moss);
+    const streak = mx_noise_float(pW.mul(vec3(1.5, 0.11, 1.5)), 0.42, 0);
+    c = c.mul(float(0.94).add(streak.mul(0.12)));
+    return c;
+  })();
+  m.roughnessNode = Fn( () => {
+    let r = F(opt.rough);
+    r = r.add(mAt(u, pW.y).mul(0.08));
+    r = r.add(mx_noise_float(pW.mul(0.7), 0.06, 0));
+    return r;
+  })();
+  m.metalnessNode = F(0);
+  const nTilt = normalWorld
+    .add(V3(dmdu.mul(float(1).sub(axW)).mul(-0.55), F(0), dmdu.mul(axW).mul(-0.55)))
+    .add(V3(F(0), dmdv.mul(-0.55), F(0)));
+  m.normalNode = transformNormalToView(nTilt.normalize());
+  return m;
+}
+
+const stoneMat = brickMaterial({
+  bh: 0.62, bl: 1.3, mortar: 0.055,
+  colA: color(0x9A9184), colB: color(0x776E60), mortarCol: color(0x453F36),
+  fineScale: 2.2, rough: 0.88,
+  baseY: CY, lowH: 8.5, mossAmt: 0.4, mossCol: color(0x5E7A3A),
+});
+const slateMat = brickMaterial({
+  bh: 0.34, bl: 0.52, mortar: 0.035,
+  colA: color(0x46536A), colB: color(0x333E52), mortarCol: color(0x232A38),
+  fineScale: 3.4, rough: 0.66,
+  baseY: CY, lowH: 3.0, mossAmt: 0.16, mossCol: color(0x55703C),
+});
+const plasterMat = new THREE.MeshStandardNodeMaterial();
+{
+  const pW = positionWorld;
+  plasterMat.colorNode = Fn( () => {
+    const n = mx_fractal_noise_float(pW.mul(1.6), 4);
+    let c = LP(color(0xE9E1CD), color(0xCFC4AA), n);
+    const crack = CL(S(0.62, 0.78, mx_worley_noise_float(pW.mul(0.9))), 0, 1);
+    c = LP(c, color(0x8A7F68), crack.mul(0.5));
+    const lowM = S(CY + 2.6, CY + 0.3, pW.y);
+    c = LP(c, color(0x9A8E72), lowM.mul(0.55));            // 아래 얼룩
+    return c;
+  })();
+  plasterMat.roughnessNode = F(0.92);
+  plasterMat.metalnessNode = F(0);
+  const e = 0.08;
+  const hAt = p => mx_fractal_noise_float(p.mul(2.4), 3);
+  const gx = hAt(pW.add(V3(e,0,0))).sub(hAt(pW.add(V3(-e,0,0)))).div(2*e);
+  const gz = hAt(pW.add(V3(0,0,e))).sub(hAt(pW.add(V3(0,0,-e)))).div(2*e);
+  plasterMat.normalNode = transformNormalToView(
+    normalWorld.add(V3(gx.mul(-0.5), F(0), gz.mul(-0.5))).normalize()
+  );
+}
+const woodMat = new THREE.MeshStandardNodeMaterial();
+{
+  const pW = positionWorld;
+  woodMat.colorNode = Fn( () => {
+    const g = mx_fractal_noise_float(pW.mul(vec3(1.2, 0.14, 1.2)), 3);
+    return LP(color(0x54402C), color(0x33261A), g);
+  })();
+  woodMat.roughnessNode = F(0.85);
+  woodMat.metalnessNode = F(0);
+}
+const darkMat = new THREE.MeshStandardNodeMaterial();
+darkMat.colorNode = color(0x14100C);
+darkMat.roughnessNode = F(0.92);
+darkMat.metalnessNode = F(0);
+
+/* 깃발 (태양쪽 crimson·gold, TSL 파동) — 기둥은 woodGeos에 합침 */
+const flagMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+{
+  flagMat.colorNode = Fn( () => {
+    const u = uv().x;
+    const band = CL(float(1).sub(S(0.30, 0.34, u.abs().sub(0.5))), 0, 1);   // 중앙 세로 금색 줄
+    let c = LP(color(0x8E2430), color(0xC9A24B), band.mul(0.85));
+    return c.mul(float(0.9).add(mx_noise_float(positionWorld.mul(3.0), 0.08, 0)));
+  })();
+  flagMat.roughnessNode = F(0.8);
+  flagMat.metalnessNode = F(0);
+  flagMat.positionNode = Fn( () => {
+    const p = positionLocal;
+    const w = CL(p.x, 0, 1.5);
+    const ph = positionWorld.x.mul(2.1).add(positionWorld.z.mul(1.7));
+    const wave = sin(w.mul(4.6).sub(time.mul(6.8)).add(ph)).mul(0.10)
+               .add(sin(w.mul(9.3).sub(time.mul(11.2)).add(ph.mul(1.3))).mul(0.04));
+    return p.add(V3(F(0), F(0), wave.mul(w.div(1.5))));
+  })();
+}
+
+/* ---- 조립 헬퍼 ---- */
+const stoneGeos = [], slateGeos = [], woodGeos = [], darkGeos = [], plasterGeos = [], flagGeos = [];
+const _e = new THREE.Euler(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1,1,1), _m = new THREE.Matrix4();
+function put(list, geo, x, y, z, rx=0, ry=0, rz=0, sx=1, sy, sz){
+  if (sy === undefined){ sy = sx; sz = sx; }
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  _p.set(x, y, z); _q.setFromEuler(_e.set(rx, ry, rz)); _s.set(sx, sy, sz);
+  g.applyMatrix4(_m.compose(_p, _q, _s));
+  list.push(g);
+  return g;
+}
+function box(list, w, h, d, x, y, z, ry=0){ return put(list, new THREE.BoxGeometry(w, h, d), x, y, z, 0, ry, 0); }
+
+/* ---- 탑: 기단(Lathe) + 몸통 + 흉벽 링 + merlon + 원뿔 지붕 + 깃대 ---- */
+function tower(cx, cz, r, h, roofH, flag=true){
+  const prof = [
+    new THREE.Vector2(r*1.34, -2.2), new THREE.Vector2(r*1.32, 0.3),
+    new THREE.Vector2(r*1.14, 1.05), new THREE.Vector2(r*1.0, 2.1),
+  ];
+  put(stoneGeos, new THREE.LatheGeometry(prof, 26), cx, CY, cz);
+  put(stoneGeos, new THREE.CylinderGeometry(r*0.97, r*1.03, h-1.4, 26), cx, CY + 1.6 + (h-1.4)/2 - 0.7, cz);
+  put(stoneGeos, new THREE.CylinderGeometry(r*1.22, r*1.04, 1.5, 26), cx, CY + h - 0.75, cz);   // 돌출 흉벽
+  const nM = Math.max(8, Math.round(r*2*3.14/1.55));
+  for (let i=0; i<nM; i++){
+    const a = i/nM*6.2832;
+    box(stoneGeos, 0.44, 0.95, 0.85, cx + Math.cos(a)*r*1.14, CY + h + 0.48, cz + Math.sin(a)*r*1.14, -a);
+  }
+  put(stoneGeos, new THREE.CylinderGeometry(r*1.02, r*1.12, 1.3, 26), cx, CY + h + 0.55, cz);   // 지붕 드럼
+  put(slateGeos, new THREE.ConeGeometry(r*1.28, roofH, 26), cx, CY + h + 1.15 + roofH/2, cz);
+  const apexY = CY + h + 1.15 + roofH;
+  put(woodGeos, new THREE.CylinderGeometry(0.035, 0.05, 2.4, 6), cx, apexY + 1.1, cz);
+  if (flag){
+    const fg = new THREE.PlaneGeometry(1.5, 0.9, 12, 6); fg.translate(0.75, 0, 0);
+    put(flagGeos, fg, cx + 0.05, apexY + 1.75, cz, 0, R(0, 6.28), 0);
+  }
+  // 창문 (어두운 인셋) 2개
+  box(darkGeos, 0.24, 1.1, 0.5, cx + r*0.92, CY + h*0.62, cz);
+  box(darkGeos, 0.5, 1.1, 0.24, cx, CY + h*0.4, cz + r*0.95);
+}
+
+/* ---- 성벽 구간 (코너~코너) + 위쪽 통로 + merlon ---- */
+function wallRun(x1, z1, x2, z2, h=7.5, t=2.1){
+  const dx = x2-x1, dz = z2-z1, len = Math.hypot(dx, dz), ry = Math.atan2(dx, dz);
+  const mx = (x1+x2)/2, mz = (z1+z2)/2;
+  box(stoneGeos, t, h, len, mx, CY + h/2 - 0.8, mz, ry);
+  box(stoneGeos, t*0.72, 0.42, len, mx, CY + h - 0.62, mz, ry);                 // 통로 코핑
+  const nM = Math.floor(len/2.0);
+  for (let i=0; i<=nM; i++){
+    const f = i/nM - 0.5;
+    box(stoneGeos, 0.42, 0.88, 0.85, mx + Math.sin(ry)*f*len*0.96 + Math.cos(ry)*t*0.3,
+        CY + h + 0.1, mz + Math.cos(ry)*f*len*0.96 - Math.sin(ry)*t*0.3, ry);
+  }
+}
+
+/* ---- 성 문 (아치 링 + 어두운 출입 + 나무 문 + 계단) — +z 방향 ---- */
+function gateHouse(){
+  const gx = CW.x, gz = CW.z + HALF;
+  // 상부 벽 (개구 위)
+  box(stoneGeos, 7.2, 2.3, 2.3, gx, CY + 6.35, gz);
+  const arch = new THREE.TorusGeometry(2.35, 0.42, 10, 22, Math.PI);
+  put(stoneGeos, arch, gx, CY + 4.35, gz + 1.05);
+  put(stoneGeos, arch, gx, CY + 4.35, gz - 1.05);
+  box(darkGeos, 4.3, 4.3, 0.5, gx, CY + 2.1, gz - 0.35);                        // 어두운 틈
+  box(woodGeos, 1.9, 3.9, 0.16, gx - 1.02, CY + 1.95, gz + 0.1, 0.12);          // 열린 문판
+  box(woodGeos, 1.9, 3.9, 0.16, gx + 1.02, CY + 1.95, gz + 0.1, -0.12);
+  for (let i=0; i<3; i++) box(stoneGeos, 6.2 - i*0.5, 0.34, 1.5, gx, CY - 0.17 - i*0.3, gz + 2.0 + i*1.25);
+  // 문 위 조각
+  box(stoneGeos, 1.1, 1.1, 0.5, gx, CY + 7.9, gz + 0.9, 0, 0, Math.PI/4);
+}
+
+/* ---- 본성(Keep): 베벨 박스 + 피라미드 지붕 + 코너 터렛 + 아치 창 ---- */
+function keep(){
+  const kx = CW.x, kz = CW.z - 4;
+  put(stoneGeos, new RoundedBoxGeometry(13, 15, 9, 3, 0.28), kx, CY + 7.5 - 0.8, kz);
+  const pyr = new THREE.ConeGeometry(9.4, 5.6, 4);
+  put(slateGeos, pyr, kx, CY + 15 + 2.0, kz, 0, Math.PI/4, 0);
+  for (const [tx, tz] of [[-7.6,-5.6],[7.6,-5.6],[-7.6,5.6],[7.6,5.6]]){
+    put(stoneGeos, new THREE.CylinderGeometry(1.75, 1.95, 18, 20), kx+tx, CY + 9 - 0.8, kz+tz);
+    put(slateGeos, new THREE.ConeGeometry(2.35, 3.6, 20), kx+tx, CY + 18 + 1.6, kz+tz);
+    put(woodGeos, new THREE.CylinderGeometry(0.03, 0.045, 1.7, 6), kx+tx, CY + 19.8 + 0.8, kz+tz);
+  }
+  // 아치 창 (위쪽의 어두운 inset + 돌 테두리)
+  for (let i=-1; i<=1; i++){
+    for (const yy of [5.2, 9.4, 12.6]){
+      box(darkGeos, 0.85, 1.7, 0.3, kx + i*3.4, CY + yy, kz + 4.62);
+      const ring = new THREE.TorusGeometry(0.46, 0.13, 8, 14, Math.PI);
+      put(stoneGeos, ring, kx + i*3.4, CY + yy + 0.85, kz + 4.66);
+    }
+  }
+  // 큰 문 (본성 1층, 광장Facing +z)
+  box(darkGeos, 1.7, 2.9, 0.35, kx, CY + 1.6, kz + 4.6);
+  const ring2 = new THREE.TorusGeometry(0.92, 0.2, 8, 16, Math.PI);
+  put(stoneGeos, ring2, kx, CY + 3.0, kz + 4.66);
+}
+
+/* ---- 광장 내부 홀 (기와 지붕) ---- */
+function hall(){
+  const hx = CW.x - 11.5, hz = CW.z + 7;
+  box(plasterGeos, 7, 5.2, 11.5, hx, CY + 2.6 - 0.6, hz);
+  const prism = new THREE.CylinderGeometry(4.5, 4.5, 12.2, 3, 1);
+  prism.rotateX(Math.PI/2); prism.rotateZ(Math.PI); prism.scale(1, 0.6, 1);
+  put(slateGeos, prism, hx, CY + 4.6 - 0.25 + 0.3*4.5, hz);
+  box(darkGeos, 1.2, 2.1, 0.16, hx, CY + 1.6, hz + 5.85);
+  box(stoneGeos, 0.8, 2.6, 0.8, hx + 2.2, CY + 6.6, hz - 3.0);                  // 굴뚝
+}
+
+/* ---- 마을 집 (회벽+목골조+피마지막 지붕) ---- */
+function house(x, z, ry, w, d, hh){
+  const y0 = getHeight(x, z) - 0.4;
+  box(plasterGeos, w, hh, d, x, y0 + hh/2, z, ry);
+  const roofR = w*0.64;
+  const prism = new THREE.CylinderGeometry(roofR, roofR, d + 0.9, 3, 1);
+  prism.rotateX(Math.PI/2); prism.rotateZ(Math.PI); prism.scale(1, 0.62, 1);
+  put(slateGeos, prism, x, y0 + hh - 0.25 + roofR*0.31, z, 0, ry, 0);
+  // 목골조: 코너 기둥 + 상/하 띠
+  const cs = Math.cos(ry), sn = Math.sin(ry);
+  for (const [ox, oz] of [[-1,-1],[1,-1],[-1,1],[1,1]]){
+    const px = x + (ox*w/2)*cs + (oz*d/2)*sn, pz = z - (ox*w/2)*sn + (oz*d/2)*cs;
+    box(woodGeos, 0.17, hh, 0.17, px, y0 + hh/2, pz, ry);
+  }
+  box(woodGeos, w+0.1, 0.16, 0.16, x + (d/2+0.02)*sn, y0 + hh*0.55, z + (d/2+0.02)*cs, ry);
+  // 문 + 창 (정면 +z local)
+  box(darkGeos, 1.05, 1.95, 0.14, x + (d/2+0.03)*sn, y0 + 0.98, z + (d/2+0.03)*cs, ry);
+  box(darkGeos, 0.75, 0.75, 0.12, x + (w*0.3)*cs + (d/2+0.03)*sn, y0 + hh*0.62, z - (w*0.3)*sn + (d/2+0.03)*cs, ry);
+  box(stoneGeos, 0.62, 1.5, 0.62, x + (w*0.28)*cs - (d*0.1)*sn, y0 + hh + 0.7, z - (w*0.28)*sn - (d*0.1)*cs, ry); // 굴뚝
+}
+
+/* ---- 배치 ---- */
+// 코너 탑 4기
+for (const [tx, tz] of [[-HALF,-HALF],[HALF,-HALF],[-HALF,HALF],[HALF,HALF]])
+  tower(CW.x+tx, CW.z+tz, 3.3, 15, 5.4);
+// 성벽: 북/동/서 + 남문 양옆
+wallRun(CW.x-HALF, CW.z-HALF, CW.x+HALF, CW.z-HALF);
+wallRun(CW.x+HALF, CW.z-HALF, CW.x+HALF, CW.z+HALF);
+wallRun(CW.x-HALF, CW.z-HALF, CW.x-HALF, CW.z+HALF);
+wallRun(CW.x-HALF, CW.z+HALF, CW.x-3.6, CW.z+HALF);
+wallRun(CW.x+3.6, CW.z+HALF, CW.x+HALF, CW.z+HALF);
+// 문 탑 2기 (성문 양쪽, 약간 앞)
+tower(CW.x-5.6, CW.z+HALF+0.6, 2.6, 12.5, 4.4, false);
+tower(CW.x+5.6, CW.z+HALF+0.6, 2.6, 12.5, 4.4, false);
+gateHouse();
+keep();
+hall();
+setProgress(0.92, '성 문을 여는 중…');
+await tick();
+
+// 광장 → 도로 돌길
+for (let i=0; i<9; i++){
+  const z = CW.z + HALF + 2.5 + i*2.0;
+  const x = CW.x + R(-0.5, 0.5);
+  box(stoneGeos, 2.5 + R(0, 0.9), 0.17, 1.55, x, getHeight(x, z) + 0.05, z, R(-0.14, 0.14));
+}
+
+// 마을: 지선 도로 양쪽 (시드 기반, 도로/성/경사 회피)
+const houseSpots = [];
+for (let i=0; i<90 && houseSpots.length < 7; i++){
+  const idx = 246 + RI(0, 84);                       // spur 구간 indices
+  const p = ROAD.pts[Math.min(idx, ROAD.pts.length-1)];
+  const p2 = ROAD.pts[Math.min(idx+2, ROAD.pts.length-1)];
+  const dx = p2.x - p.x, dz = p2.z - p.z;
+  const dl = Math.hypot(dx, dz) || 1;
+  const side = (i % 2 ? 1 : -1);
+  const off = 10.5 + R(0, 3.5);
+  const x = p.x + (-dz/dl)*off*side, z = p.z + (dx/dl)*off*side;
+  if (isRoad(x, z)) continue;
+  const h = getHeight(x, z);
+  if (h < 2.3 || h > 26) continue;
+  if (Math.hypot(x-CW.x, z-CW.z) < 48) continue;
+  const e = 2.4;
+  const sl = Math.abs(getHeight(x+e,z)-getHeight(x-e,z)) + Math.abs(getHeight(x,z+e)-getHeight(x,z-e));
+  if (sl > 2.6) continue;
+  let ok = true;
+  for (const s of houseSpots) if (Math.hypot(s.x-x, s.z-z) < 15){ ok = false; break; }
+  if (!ok) continue;
+  const ry = Math.atan2(p.x - x, p.z - z);           // 문을 도로Facing
+  houseSpots.push({ x, z, ry });
+  house(x, z, ry, 5.4 + R(0, 2.2), 4.6 + R(0, 1.6), 3.0 + R(0, 0.7));
+}
+
+/* ---- 머지 → 낮은 draw call ---- */
+function mergeInto(list, mat, shadows=true){
+  if (!list.length) return null;
+  const merged = mergeGeometries(list, false);
+  if (!merged) { console.warn('[ELDERIA] merge failed'); return null; }
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.castShadow = shadows; mesh.receiveShadow = shadows;
+  scene.add(mesh);
+  for (const g of list) g.dispose();
+  list.length = 0;
+  return mesh;
+}
+mergeInto(stoneGeos, stoneMat);
+mergeInto(slateGeos, slateMat);
+mergeInto(woodGeos, woodMat);
+mergeInto(darkGeos, darkMat, false);
+mergeInto(plasterGeos, plasterMat);
+mergeInto(flagGeos, flagMat, false);
+console.log('[ELDERIA] castle+village built | houses:', houseSpots.length);
+setProgress(0.94, '성 완료');
+await tick();
