@@ -1,0 +1,115 @@
+/* ================= 10. 절차적 사운드 (P4-7, WebAudio — 외부 파일 없음) =================
+ * 바람: LoW통과 노이즈, 속도 비례 볼륨/밝기
+ * 자갈 타이어: 대역 통과 노이즈, 도로 위 + 속도 > 0.5일 때만
+ * 새: 랜덤 간격 짧은 사인 처프 (2~4kHz, 80~150ms)
+ * 브라우저 정책상 첫 사용자 클릭(출발) 이후에 시작한다.
+ */
+const AudioSys = (() => {
+  let ctx = null, master = null;
+  let windGain = null, windFilter = null, gravelGain = null, birdTimer = 0;
+  let started = false, enabled = true;
+
+  function noiseBuffer(c, seconds = 2){
+    const b = c.createBuffer(1, c.sampleRate * seconds, c.sampleRate);
+    const d = b.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < d.length; i++){
+      const w = Math.random()*2-1;
+      last = (last + 0.02*w) / 1.02;      // 갈색 노이즈 성향
+      d[i] = last * 3.5;
+    }
+    return b;
+  }
+
+  function start(){
+    if (started) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
+
+    // 바람: 갈색 노이즈 → 로우패스
+    const windSrc = ctx.createBufferSource();
+    windSrc.buffer = noiseBuffer(ctx, 3);
+    windSrc.loop = true;
+    windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'lowpass';
+    windFilter.frequency.value = 420;
+    windFilter.Q.value = 0.6;
+    windGain = ctx.createGain();
+    windGain.gain.value = 0.0;
+    windSrc.connect(windFilter).connect(windGain).connect(master);
+    windSrc.start();
+
+    // 자갈: 같은 노이즈 → 대역통과 (밝고 거친)
+    const grSrc = ctx.createBufferSource();
+    grSrc.buffer = noiseBuffer(ctx, 2);
+    grSrc.loop = true;
+    const grBP = ctx.createBiquadFilter();
+    grBP.type = 'bandpass';
+    grBP.frequency.value = 2600;
+    grBP.Q.value = 0.8;
+    gravelGain = ctx.createGain();
+    gravelGain.gain.value = 0.0;
+    grSrc.connect(grBP).connect(gravelGain).connect(master);
+    grSrc.start();
+
+    started = true;
+    scheduleBird();
+  }
+
+  function scheduleBird(){
+    if (!ctx) return;
+    const delay = 1.6 + Math.random()*5.5;
+    birdTimer = setTimeout(() => {
+      if (ctx && enabled && Math.random() < 0.8) chirp();
+      scheduleBird();
+    }, delay*1000);
+  }
+
+  function chirp(){
+    const t0 = ctx.currentTime;
+    const n = 1 + Math.floor(Math.random()*3);          // 1~3 마디
+    for (let k = 0; k < n; k++){
+      const t = t0 + k*(0.13 + Math.random()*0.08);
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      const f0 = 2100 + Math.random()*1800;
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f0*(0.72+Math.random()*0.6), t+0.09);
+      const g = ctx.createGain();
+      const v = 0.012 + Math.random()*0.02;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(v, t+0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t+0.10);
+      const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      if (pan){ pan.pan.value = Math.random()*1.6-0.8; o.connect(g).connect(pan).connect(master); }
+      else o.connect(g).connect(master);
+      o.start(t); o.stop(t+0.13);
+    }
+  }
+
+  // p9 루프에서 호출: 속도/도로 여부로 볼륨 조정
+  function update(dt, speed, onRoad){
+    if (!started || !ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
+    const sp = clamp(Math.abs(speed), 0, 10);
+    const t = ctx.currentTime;
+    const windV = enabled ? 0.015 + sp*0.011 : 0;
+    windGain.gain.setTargetAtTime(windV, t, 0.25);
+    windFilter.frequency.setTargetAtTime(380 + sp*90, t, 0.4);
+    const grV = (enabled && onRoad && sp > 0.5) ? 0.008 + sp*0.0075 : 0;
+    gravelGain.gain.setTargetAtTime(grV, t, 0.18);
+  }
+
+  function toggle(){
+    enabled = !enabled;
+    if (master) master.gain.setTargetAtTime(enabled ? 0.5 : 0, ctx.currentTime, 0.1);
+    return enabled;
+  }
+
+  return { start, update, toggle, get enabled(){ return enabled; }, get started(){ return started; } };
+})();
+window.__audio = AudioSys;

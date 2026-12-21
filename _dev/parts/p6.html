@@ -1,11 +1,18 @@
-/* ================= 8. RIDER (자전거 + 후드 여행자 + 조작 + 카메라) ================= */
+/* ================= 8. RIDER (자전거 + 여행자 + 조작 + 카메라) — P4-1 재작성 =================
+ * 가이드 WEBGPU_ISLAND_P4_GUIDE.md 1절:
+ *  - 좌표계: +Z 전방 / +Y 위 / YXZ 오더, bikeRoot.rotation.set(-pitch, heading, 0)
+ *  - 모델은 래퍼(bikeModel) rotation.y=-PI/2 로 +Z 정렬 (모델 내부 좌표는 기존 +X 관례 유지)
+ *  - 물리/카메라는 가이드 코드 준용, 마우스 좌클릭 드래그 시점 변경 지원
+ *  - ?selftest=1 : 90프레임 자기 검증 (P4-2 시작 조건)
+ * P4-0: 모든 메시에 .name, renderer.info는 p9에서 프레임별 reset
+ */
 setProgress(0.95, '자전거 조립 중…');
 await tick();
 
 /* ---- 재질 ---- */
 const frameMat  = new THREE.MeshStandardNodeMaterial();
-frameMat.colorNode = color(0x8E2A3A).mul(float(0.94).add(mx_noise_float(positionWorld.mul(6.0), 0.05, 0)));
-frameMat.roughnessNode = F(0.30); frameMat.metalnessNode = F(0.55);
+frameMat.colorNode = color(0x2E7F86).mul(float(0.94).add(mx_noise_float(positionWorld.mul(6.0), 0.05, 0)));  // 청록 도장
+frameMat.roughnessNode = F(0.24); frameMat.metalnessNode = F(0.18);
 const chromeMat = new THREE.MeshStandardNodeMaterial();
 chromeMat.colorNode = color(0xC9CDD6); chromeMat.roughnessNode = F(0.22); chromeMat.metalnessNode = F(0.92);
 const tireMat   = new THREE.MeshStandardNodeMaterial();
@@ -13,18 +20,28 @@ tireMat.colorNode = color(0x17171A); tireMat.roughnessNode = F(0.94); tireMat.me
 const saddleMat = new THREE.MeshStandardNodeMaterial();
 saddleMat.colorNode = color(0x2C2118); saddleMat.roughnessNode = F(0.72); saddleMat.metalnessNode = F(0.05);
 const clothMat  = new THREE.MeshStandardNodeMaterial();
-clothMat.colorNode = color(0x46583A).mul(float(0.9).add(mx_fractal_noise_float(positionWorld.mul(3.2), 3).mul(0.2)));
+clothMat.colorNode = color(0xE8E0CE).mul(float(0.92).add(mx_fractal_noise_float(positionWorld.mul(3.2), 3).mul(0.14)));  // 크림 셔츠
 clothMat.roughnessNode = F(0.9); clothMat.metalnessNode = F(0);
-const hoodMat   = new THREE.MeshStandardNodeMaterial();
-hoodMat.colorNode = color(0x3A4A30); hoodMat.roughnessNode = F(0.92); hoodMat.metalnessNode = F(0);
+const pantsMat  = new THREE.MeshStandardNodeMaterial();
+pantsMat.colorNode = color(0x3A4A66); pantsMat.roughnessNode = F(0.88); pantsMat.metalnessNode = F(0);   // 남색 바지
+const bootMat   = new THREE.MeshStandardNodeMaterial();
+bootMat.colorNode = color(0x4A3220); bootMat.roughnessNode = F(0.6); bootMat.metalnessNode = F(0.05);    // 갈색 부츠
+const hatMat    = new THREE.MeshStandardNodeMaterial();
+hatMat.colorNode = color(0x8A6A42); hatMat.roughnessNode = F(0.85); hatMat.metalnessNode = F(0);
+const leatherMat = new THREE.MeshStandardNodeMaterial();
+leatherMat.colorNode = color(0x6B4A2F).mul(float(0.92).add(mx_noise_float(positionWorld.mul(9.0), 0.06, 0)));
+leatherMat.roughnessNode = F(0.55); leatherMat.metalnessNode = F(0.08);
+const hairMat   = new THREE.MeshStandardNodeMaterial();
+hairMat.colorNode = color(0x4A3626); hairMat.roughnessNode = F(0.95); hairMat.metalnessNode = F(0);
 const skinMat   = new THREE.MeshStandardNodeMaterial();
 skinMat.colorNode = color(0xC9A27E); skinMat.roughnessNode = F(0.62); skinMat.metalnessNode = F(0);
 const capeMat   = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
 
-/* ---- 지오메트리 헬퍼 ---- */
+/* ---- 지오메트리 헬퍼 (모델 로컬: +X 전방 관례 — 래퍼가 +Z로 회전) ---- */
 const rV1 = new THREE.Vector3(), rV2 = new THREE.Vector3(), rV3 = new THREE.Vector3();
 const rQ1 = new THREE.Quaternion(), rE1 = new THREE.Euler(), rM1 = new THREE.Matrix4();
 const rUP = new THREE.Vector3(0, 1, 0);
+const rEZ = new THREE.Vector3(0, 0, 1);
 const rNorm = gs => gs.map(g => (g.index ? g.toNonIndexed() : g));
 const frameGeos = [], chromeGeos = [], steerGeos = [];
 function tubeBetween(list, a, b, r, seg=8){
@@ -43,8 +60,9 @@ function xform(geo, x, y, z, rx=0, ry=0, rz=0, sx=1, sy, sz){
   return geo;
 }
 
-/* ---- 치수 (실제 자전거 비례: 휠베이스 1.05, 바퀴 0.7) ---- */
-const WR = 0.35;                                   // 바퀴 반지름
+/* ---- 치수: 휠베이스 1.05, 바퀴 접지 반지름 0.361 (림 0.325 + 타이어 튜브 0.036) ---- */
+const WR = 0.361;                                  // 액슬 높이 = 바퀴 접지 반지름 (바퀴가 바닥에 잠기지 않음)
+const WHEELBASE = 1.05;
 const J = {
   rearAxle: [-0.525, WR, 0], frontAxle: [0.525, WR, 0],
   bb: [-0.02, 0.33, 0], seatTop: [-0.30, 0.90, 0],
@@ -77,7 +95,7 @@ for (const gs of [1, -1]){
   gripGeos.push(grip);
 }
 
-/* ---- 바퀴 (림+스포크+허브 chrome / 타이어) ---- */
+/* ---- 바퀴 (림+스포크+허브 chrome / 타이어) — 휠 플레인 YZ, 회전축 X ---- */
 const rimGeos = [];
 {
   const rim = new THREE.TorusGeometry(0.325, 0.016, 8, 40);
@@ -90,92 +108,181 @@ const rimGeos = [];
   const hub = new THREE.CylinderGeometry(0.028, 0.028, 0.085, 10);
   xform(hub, 0, 0, 0, Math.PI/2, 0, 0);
   rimGeos.push(hub);
+  // 전체를 Y 90° 회전: 축 Z → X (진행 방향 YZ 플레인)
+  const merged = mergeGeometries(rimGeos, false);
+  merged.rotateY(Math.PI/2);
+  var wheelRimGeo = merged;
 }
-const wheelRimGeo = mergeGeometries(rimGeos, false);
-const tireGeo = new THREE.TorusGeometry(WR, 0.036, 10, 40);
+const tireGeo = new THREE.TorusGeometry(0.325, 0.036, 10, 40);
+tireGeo.rotateY(Math.PI/2);
 
+/* ---- 루트: bikeRoot(물리, +Z 전방) > bikeModel(래퍼, -90° Y) > 모델 parts ---- */
 const bikeRoot = new THREE.Group();
+bikeRoot.name = 'bike_root';
 bikeRoot.rotation.order = 'YXZ';
 scene.add(bikeRoot);
+const bikeModel = new THREE.Group();
+bikeModel.name = 'bike_model';
+bikeModel.rotation.y = -Math.PI/2;               // 모델 +X →_world +Z
+bikeRoot.add(bikeModel);
 
 const frameMesh = new THREE.Mesh(mergeGeometries(rNorm(frameGeos), false), frameMat);
-frameMesh.castShadow = true;
-bikeRoot.add(frameMesh);
+frameMesh.name = 'bike_frame'; frameMesh.castShadow = true;
+bikeModel.add(frameMesh);
 const chromeMesh = new THREE.Mesh(mergeGeometries(rNorm(chromeGeos), false), chromeMat);
-chromeMesh.castShadow = true;
-bikeRoot.add(chromeMesh);
+chromeMesh.name = 'bike_chrome'; chromeMesh.castShadow = true;
+bikeModel.add(chromeMesh);
 const saddleMesh = new THREE.Mesh(mergeGeometries(rNorm([saddleGeo, ...gripGeos]), false), saddleMat);
-saddleMesh.castShadow = true;
-bikeRoot.add(saddleMesh);
+saddleMesh.name = 'bike_saddle_grips'; saddleMesh.castShadow = true;
+bikeModel.add(saddleMesh);
 
-// 조향 그룹 (헤드튜브 아래 기준)
+// 조향 그룹 (헤드튜브 아래 기준) — 포크 지오메트리는 headBot offset 보정 필수 (P4-1 버그픽스)
 const steerGroup = new THREE.Group();
+steerGroup.name = 'bike_steer_group';
 steerGroup.position.set(J.headBot[0], J.headBot[1], 0);
-bikeRoot.add(steerGroup);
+bikeModel.add(steerGroup);
 {
   const steerMesh = new THREE.Mesh(mergeGeometries(rNorm(steerGeos), false), frameMat);
+  steerMesh.name = 'bike_fork';
   steerMesh.castShadow = true;
-  // steerGeos는 headBot 기준 월드 로컬 — steerGroup 원점으로 이동
-  steerMesh.position.set(0, 0, 0);
+  steerMesh.position.set(-J.headBot[0], -J.headBot[1], 0);   // 절대좌표 지오 → 그룹 로컬 보정
   steerGroup.add(steerMesh);
 }
 const frontWheel = new THREE.Group();
+frontWheel.name = 'bike_wheelF';
 frontWheel.position.set(J.frontAxle[0]-J.headBot[0], J.frontAxle[1]-J.headBot[1], 0);
 steerGroup.add(frontWheel);
-{
-  const rim = new THREE.Mesh(wheelRimGeo, chromeMat); rim.castShadow = true;
-  const tire = new THREE.Mesh(tireGeo, tireMat); tire.castShadow = true;
-  frontWheel.add(rim, tire);
-}
 const rearWheel = new THREE.Group();
+rearWheel.name = 'bike_wheelR';
 rearWheel.position.set(J.rearAxle[0], J.rearAxle[1], 0);
-bikeRoot.add(rearWheel);
-{
-  const rim = new THREE.Mesh(wheelRimGeo, chromeMat); rim.castShadow = true;
-  const tire = new THREE.Mesh(tireGeo, tireMat); tire.castShadow = true;
-  rearWheel.add(rim, tire);
+bikeModel.add(rearWheel);
+for (const [grp, nm] of [[frontWheel, 'F'], [rearWheel, 'R']]){
+  const rim = new THREE.Mesh(wheelRimGeo, chromeMat); rim.name = `bike_wheel${nm}_rim`; rim.castShadow = true;
+  const tire = new THREE.Mesh(tireGeo, tireMat); tire.name = `bike_wheel${nm}_tire`; tire.castShadow = true;
+  grp.add(rim, tire);
 }
 
-/* ---- 크랭크 (페달 회전) ---- */
+/* ---- 크랭크 (페달 회전, 축 X) ---- */
 const CRANK_R = 0.165, GEAR = 2.6;
 const crankGroup = new THREE.Group();
+crankGroup.name = 'bike_crank';
 crankGroup.position.set(J.bb[0], J.bb[1], 0);
-bikeRoot.add(crankGroup);
+bikeModel.add(crankGroup);
 {
   const cg = [];
   const ring = new THREE.CylinderGeometry(0.095, 0.095, 0.014, 22);
-  xform(ring, 0, 0, 0.062, Math.PI/2, 0, 0); cg.push(ring);
-  const armR = new THREE.BoxGeometry(0.032, 0.185, 0.02);
-  xform(armR, 0, -0.085, 0.078); cg.push(armR);
-  const armL = new THREE.BoxGeometry(0.032, 0.185, 0.02);
-  xform(armL, 0, 0.085, -0.078); cg.push(armL);
-  const pdR = new THREE.BoxGeometry(0.095, 0.022, 0.062);
-  xform(pdR, 0, -CRANK_R, 0.105); cg.push(pdR);
-  const pdL = new THREE.BoxGeometry(0.095, 0.022, 0.062);
-  xform(pdL, 0, CRANK_R, -0.105); cg.push(pdL);
+  xform(ring, 0.062, 0, 0, 0, 0, Math.PI/2); cg.push(ring);          // 축 X
+  const armR = new THREE.BoxGeometry(0.02, 0.185, 0.032);
+  xform(armR, 0.078, -0.085, 0); cg.push(armR);
+  const armL = new THREE.BoxGeometry(0.02, 0.185, 0.032);
+  xform(armL, -0.078, 0.085, 0); cg.push(armL);
+  const pdR = new THREE.BoxGeometry(0.062, 0.022, 0.095);
+  xform(pdR, 0.105, -CRANK_R, 0); cg.push(pdR);
+  const pdL = new THREE.BoxGeometry(0.062, 0.022, 0.095);
+  xform(pdL, -0.105, CRANK_R, 0); cg.push(pdL);
   const crankMesh = new THREE.Mesh(mergeGeometries(rNorm(cg), false), chromeMat);
-  crankMesh.castShadow = true;
+  crankMesh.name = 'bike_crank_mesh'; crankMesh.castShadow = true;
   crankGroup.add(crankMesh);
 }
 
-/* ---- 캐릭터: 몸통(튜닉+정적 팔) + 후드 + 망토, 다리는 2본 IK ---- */
+/* ---- 짐받이 + 가죽 짐가방 2개 + 말린 침낭 + 펜더 + 헤드라이트 (클래식 시티 바이크) ---- */
+{
+  const rackGeos = [];
+  // 짐받이대: 시트스테이 위에서 뒤축 너머로
+  tubeBetween(rackGeos, [J.seatTop[0]-0.02, J.seatTop[1]-0.06, 0.04], [-0.78, 0.62, 0.05], 0.011);
+  tubeBetween(rackGeos, [J.seatTop[0]-0.02, J.seatTop[1]-0.06, -0.04], [-0.78, 0.62, -0.05], 0.011);
+  tubeBetween(rackGeos, [-0.78, 0.62, 0.05], [-0.78, 0.62, -0.05], 0.011);
+  tubeBetween(rackGeos, [-0.525, WR, 0.055], [-0.78, 0.62, 0.05], 0.009);
+  tubeBetween(rackGeos, [-0.525, WR, -0.055], [-0.78, 0.62, -0.05], 0.009);
+  const rackMesh = new THREE.Mesh(mergeGeometries(rNorm(rackGeos), false), chromeMat);
+  rackMesh.name = 'bike_rack'; rackMesh.castShadow = true;
+  bikeModel.add(rackMesh);
+
+  // 가죽 짐가방 2개 (왼/오른쪽) + 스트랩 + 버클
+  const bagGeos = [], strapGeos = [], buckleGeos = [];
+  for (const sz of [1, -1]){
+    const bag = new THREE.BoxGeometry(0.30, 0.34, 0.135);
+    xform(bag, -0.70, 0.46, sz*0.155, 0, 0, 0.06);
+    bagGeos.push(bag);
+    const flap = new THREE.BoxGeometry(0.30, 0.10, 0.145);
+    xform(flap, -0.70, 0.60, sz*0.155, 0, 0, 0.06);
+    bagGeos.push(flap);
+    const strap = new THREE.BoxGeometry(0.035, 0.36, 0.15);
+    xform(strap, -0.665, 0.46, sz*0.155, 0, 0, 0.06);
+    strapGeos.push(strap);
+    const buckle = new THREE.BoxGeometry(0.045, 0.035, 0.02);
+    xform(buckle, -0.665, 0.40, sz*0.235);
+    buckleGeos.push(buckle);
+  }
+  const bagMesh = new THREE.Mesh(mergeGeometries(rNorm(bagGeos), false), leatherMat);
+  bagMesh.name = 'bike_panniers'; bagMesh.castShadow = true;
+  bikeModel.add(bagMesh);
+  const strapMesh = new THREE.Mesh(mergeGeometries(rNorm(strapGeos), false), saddleMat);
+  strapMesh.name = 'bike_straps';
+  bikeModel.add(strapMesh);
+  const buckleMesh = new THREE.Mesh(mergeGeometries(rNorm(buckleGeos), false), chromeMat);
+  buckleMesh.name = 'bike_buckles';
+  bikeModel.add(buckleMesh);
+
+  // 말린 침낭 (짐받이 위, Z축 실린더 + 스트랩 링)
+  const roll = new THREE.CylinderGeometry(0.075, 0.075, 0.42, 12);
+  xform(roll, -0.76, 0.70, 0, Math.PI/2, 0, 0);
+  const rollMat = new THREE.MeshStandardNodeMaterial();
+  rollMat.colorNode = color(0xB0A184); rollMat.roughnessNode = F(0.92); rollMat.metalnessNode = F(0);
+  const rollMesh = new THREE.Mesh(roll, rollMat);
+  rollMesh.name = 'bike_bedroll'; rollMesh.castShadow = true;
+  bikeModel.add(rollMesh);
+
+  // 펜더 (바퀴 위 반토리크 호): 앞은 조향 그룹, 뒤는 차체
+  const fenderGeo = (arc) => {
+    const t = new THREE.TorusGeometry(WR + 0.045, 0.028, 8, 22, arc);
+    t.rotateY(Math.PI/2);            // 휠 플레인(YZ)에 맞춤
+    t.rotateX(-arc/2 - 0.5);         // 위쪽 호가 되게
+    return t;
+  };
+  const fenderMat = new THREE.MeshStandardNodeMaterial();
+  fenderMat.colorNode = color(0x2E7F86); fenderMat.roughnessNode = F(0.3); fenderMat.metalnessNode = F(0.15);
+  const fenderR = new THREE.Mesh(fenderGeo(Math.PI*1.15), fenderMat);
+  fenderR.name = 'bike_fenderR'; fenderR.castShadow = true;
+  fenderR.position.set(J.rearAxle[0], J.rearAxle[1], 0);
+  bikeModel.add(fenderR);
+  const fenderF = new THREE.Mesh(fenderGeo(Math.PI*1.15), fenderMat);
+  fenderF.name = 'bike_fenderF'; fenderF.castShadow = true;
+  fenderF.position.set(J.frontAxle[0]-J.headBot[0], J.frontAxle[1]-J.headBot[1], 0);
+  steerGroup.add(fenderF);
+
+  // 헤드라이트 (헤드튜브 앞, 크롬+렌즈)
+  const lampGeo = new THREE.CylinderGeometry(0.045, 0.05, 0.07, 12);
+  xform(lampGeo, J.headTop[0]+0.075, J.headTop[1]+0.02, 0, 0, 0, Math.PI/2);
+  const lampMesh = new THREE.Mesh(lampGeo, chromeMat);
+  lampMesh.name = 'bike_lamp'; lampMesh.castShadow = true;
+  bikeModel.add(lampMesh);
+  const lens = new THREE.SphereGeometry(0.038, 10, 8);
+  xform(lens, J.headTop[0]+0.115, J.headTop[1]+0.02, 0);
+  const lensMat = new THREE.MeshStandardNodeMaterial();
+  lensMat.colorNode = color(0xFFF2C9); lensMat.roughnessNode = F(0.15); lensMat.metalnessNode = F(0);
+  const lensMesh = new THREE.Mesh(lens, lensMat);
+  lensMesh.name = 'bike_lamp_lens';
+  bikeModel.add(lensMesh);
+}
+
+/* ---- 캐릭터: 몸통(크림 셔츠+정적 팔) + 모자 + 머리 (모델 로컬 +X 관례 유지) ---- */
 const HIP = new THREE.Vector3(-0.26, 1.00, 0);
+let riderHead = null;
 const torsoGroup = new THREE.Group();
+torsoGroup.name = 'rider_torso_group';
 torsoGroup.position.copy(HIP);
-bikeRoot.add(torsoGroup);
+bikeModel.add(torsoGroup);
 {
   const body = [];
-  // 튜닉 (Lathe: 허리에서 어깨로)
   const prof = [
     new THREE.Vector2(0.235, -0.12), new THREE.Vector2(0.215, 0.02),
     new THREE.Vector2(0.225, 0.20), new THREE.Vector2(0.20, 0.38),
     new THREE.Vector2(0.15, 0.50), new THREE.Vector2(0.115, 0.56),
   ];
   body.push(new THREE.LatheGeometry(prof, 18));
-  // 어깨 dong
   const sh = new THREE.CapsuleGeometry(0.075, 0.30, 4, 10);
   xform(sh, 0, 0.50, 0, Math.PI/2, 0, 0); body.push(sh);
-  // 팔 (어깨→팔꿈치→손, 고정 포즈)
   for (const s of [1, -1]){
     const shP = [0.02, 0.48, s*0.165], elP = [0.30, 0.24, s*0.205], hdP = [J.gripR[0]-HIP.x, J.gripR[1]-HIP.y, s*0.205];
     tubeBetween(body, shP, elP, 0.048);
@@ -184,85 +291,81 @@ bikeRoot.add(torsoGroup);
     xform(hand, hdP[0], hdP[1], hdP[2]); body.push(hand);
   }
   const bodyMesh = new THREE.Mesh(mergeGeometries(rNorm(body), false), clothMat);
-  bodyMesh.castShadow = true;
+  bodyMesh.name = 'rider_body'; bodyMesh.castShadow = true;
   torsoGroup.add(bodyMesh);
-  // 벨트
   const belt = new THREE.TorusGeometry(0.215, 0.024, 8, 20);
   xform(belt, 0, 0.14, 0, Math.PI/2, 0, 0);
   const beltMesh = new THREE.Mesh(belt, saddleMat);
+  beltMesh.name = 'rider_belt';
   torsoGroup.add(beltMesh);
-  // 머리 + 후드
   const neck = new THREE.CylinderGeometry(0.05, 0.055, 0.10, 10);
   xform(neck, 0, 0.60, 0);
   const headG = new THREE.SphereGeometry(0.115, 16, 12);
   xform(headG, 0, 0.715, 0);
   const headMesh = new THREE.Mesh(mergeGeometries(rNorm([neck, headG]), false), skinMat);
-  headMesh.castShadow = true;
+  headMesh.name = 'rider_head'; headMesh.castShadow = true;
   torsoGroup.add(headMesh);
-  const hood = new THREE.SphereGeometry(0.155, 16, 12);
-  xform(hood, -0.025, 0.735, 0, 0, 0, 0, 1.04, 1.0, 0.94);
-  const hoodPeak = new THREE.ConeGeometry(0.085, 0.20, 10);
-  xform(hoodPeak, -0.10, 0.86, 0, 0, 0, 0.5);
-  const hoodMesh = new THREE.Mesh(mergeGeometries(rNorm([hood, hoodPeak]), false), hoodMat);
-  hoodMesh.castShadow = true;
-  torsoGroup.add(hoodMesh);
+  riderHead = headMesh;
+  // 챙 넓은 모자 (납작 원통 + 왕관 + 빨간 띠)
+  const brim = new THREE.CylinderGeometry(0.235, 0.245, 0.018, 20);
+  xform(brim, -0.01, 0.815, 0, 0, 0, -0.06);
+  const crown = new THREE.CylinderGeometry(0.125, 0.145, 0.135, 16);
+  xform(crown, -0.015, 0.885, 0, 0, 0, -0.06);
+  const hatMesh = new THREE.Mesh(mergeGeometries(rNorm([brim, crown]), false), hatMat);
+  hatMesh.name = 'rider_hat'; hatMesh.castShadow = true;
+  torsoGroup.add(hatMesh);
+  const band = new THREE.TorusGeometry(0.142, 0.016, 8, 18);
+  xform(band, -0.014, 0.838, 0, Math.PI/2, 0, -0.06);
+  const bandMesh = new THREE.Mesh(band, new THREE.MeshStandardNodeMaterial());
+  bandMesh.material.colorNode = color(0x8E2430);
+  bandMesh.material.roughnessNode = F(0.8);
+  bandMesh.name = 'rider_hatband';
+  torsoGroup.add(bandMesh);
+  // 머리털 (늘린 구)
+  const hair = [];
+  for (const [hx, hy, hz, sx, sy, sz] of [
+    [-0.075, 0.70, 0, 0.075, 0.09, 0.09],
+    [-0.05, 0.66, 0.06, 0.06, 0.07, 0.06],
+    [-0.05, 0.66, -0.06, 0.06, 0.07, 0.06],
+  ]){
+    const hg = new THREE.SphereGeometry(1, 10, 8);
+    xform(hg, hx, hy, hz, 0, 0, 0, sx, sy, sz);
+    hair.push(hg);
+  }
+  const hairMesh = new THREE.Mesh(mergeGeometries(rNorm(hair), false), hairMat);
+  hairMesh.name = 'rider_hair';
+  torsoGroup.add(hairMesh);
   const face = new THREE.SphereGeometry(0.082, 12, 10);
   xform(face, 0.062, 0.705, 0);
-  torsoGroup.add(new THREE.Mesh(face, darkMat));
+  const faceMesh = new THREE.Mesh(face, darkMat);
+  faceMesh.name = 'rider_face';
+  torsoGroup.add(faceMesh);
 }
 
-/* ---- 망토 (TSL: 속도+바람에 따라 뒤로 펄럭) ---- */
-const uSpeed = uniform(0.0);
-{
-  const capeGeo = new THREE.PlaneGeometry(0.66, 1.0, 8, 14);
-  capeGeo.translate(0, -0.5, 0);                  // 어깨 attach점이 원점
-  capeMat.colorNode = Fn( () => {
-    const n = mx_fractal_noise_float(positionWorld.mul(2.4), 3);
-    let c = LP(color(0x7A2E33), color(0x5C2026), n);
-    c = c.mul(float(0.88).add(CL(positionLocal.y.mul(-1), 0, 1).mul(0.18)));   // 끝일수록 어둡게
-    return c;
-  })();
-  capeMat.roughnessNode = F(0.88);
-  capeMat.metalnessNode = F(0);
-  capeMat.positionNode = Fn( () => {
-    const p = positionLocal;
-    const fall = CL(p.y.mul(-1), 0, 1);
-    const ph = positionWorld.z.mul(3.1).add(positionWorld.x.mul(2.3));
-    const flutter = sin(p.y.mul(7.5).add(time.mul(9.0)).add(ph)).mul(0.045)
-                  .add(sin(p.y.mul(13.0).sub(time.mul(13.0)).add(ph.mul(1.3))).mul(0.022));
-    const stream = uSpeed.mul(0.62).add(uWindStr.mul(0.07));
-    const bx = stream.mul(fall).mul(fall).mul(-1.05);            // 뒤쪽(-x)으로 펄럭
-    const fl = flutter.mul(fall).mul(float(0.6).add(uSpeed.mul(0.9)));
-    return p.add(V3(bx.add(fl.mul(0.4)), F(0), fl));
-  })();
-  const cape = new THREE.Mesh(capeGeo, capeMat);
-  cape.position.set(-0.185, 0.52, 0);             // 어깨 뒤
-  cape.rotation.z = 0.10;
-  cape.castShadow = true;
-  torsoGroup.add(cape);
-}
-
-/* ---- 다리 (2본 IK:엉덩이→페달) ---- */
+/* ---- 다리 (2본 IK: 엉덩이→페달, 무릎은 전방 +X) ---- */
 const L1 = 0.44, L2 = 0.44;
-function limbMesh(r1, r2, mat){
+function limbMesh(r1, r2, mat, nm){
   const g = new THREE.CylinderGeometry(r1, r2, 1, 9);
   const m = new THREE.Mesh(g, mat);
+  m.name = nm;
   m.castShadow = true;
-  bikeRoot.add(m);
+  bikeModel.add(m);
   return m;
 }
 const legs = {};
 for (const side of ['R', 'L']){
   const s = side === 'R' ? 1 : -1;
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.05, 0.115), bootMat);
+  foot.name = `rider_foot_${side}`; foot.castShadow = true;
+  bikeModel.add(foot);
   legs[side] = {
-    thigh: limbMesh(0.062, 0.052, clothMat),
-    shin:  limbMesh(0.048, 0.038, clothMat),
-    foot:  (()=>{ const m = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.035, 0.062), saddleMat); m.castShadow = true; bikeRoot.add(m); return m; })(),
+    thigh: limbMesh(0.064, 0.054, pantsMat, `rider_thigh_${side}`),
+    shin:  limbMesh(0.050, 0.040, pantsMat, `rider_shin_${side}`),
+    foot,
     hip: new THREE.Vector3(HIP.x, HIP.y - 0.02, s*0.095),
   };
 }
 const _legDir = new THREE.Vector3(), _legPerp = new THREE.Vector3(), _legKnee = new THREE.Vector3();
-const EZ = new THREE.Vector3(0, 0, 1);
 function setLimb(mesh, from, to){
   _legDir.copy(to).sub(from);
   const len = _legDir.length();
@@ -270,27 +373,168 @@ function setLimb(mesh, from, to){
   mesh.quaternion.setFromUnitVectors(rUP, _legDir.normalize());
   mesh.scale.set(1, len, 1);
 }
+function pedalPos(side, th, out){
+  // 크랭크 회전 x=th: R_x(th)·(±0.105, ∓R, 0) = (±0.105, ∓R·cos th, ∓R·sin th)
+  const s = side === 'R' ? 1 : -1;
+  out.set(J.bb[0] + s*0.105, J.bb[1] - s*Math.cos(th)*CRANK_R, -s*Math.sin(th)*CRANK_R);
+  return out;
+}
+const _pedal = new THREE.Vector3();
 function updateLegs(){
-  const th = -rider.crank;
+  const th = rider.crank;
+  const stopped = Math.abs(rider.speed) < 0.06;
   for (const side of ['R', 'L']){
     const L = legs[side];
-    const s = side === 'R' ? 1 : -1;
-    const px = J.bb[0] + Math.sin(th)*CRANK_R*s*0 + (side === 'R' ? Math.sin(th)*CRANK_R : -Math.sin(th)*CRANK_R);
-    const py = J.bb[1] + (side === 'R' ? -Math.cos(th)*CRANK_R : Math.cos(th)*CRANK_R);
-    rV1.set(px, py, s*0.105);                      // 페달 위치 (bike 로컬)
-    _legDir.copy(rV1).sub(L.hip);
-    let d = _legDir.length();
+    pedalPos(side, th, _pedal);
+    if (stopped && side === 'R') _pedal.set(0.24, 0.055, 0.17);   // 정지: 오른발은 지면
+    _legDir.copy(_pedal).sub(L.hip);
+    const d = _legDir.length();
     const dCl = clamp(d, 0.2, L1+L2-0.012);
     _legDir.normalize();
     const a = (L1*L1 - L2*L2 + dCl*dCl) / (2*dCl);
     const h = Math.sqrt(Math.max(0.004, L1*L1 - a*a));
-    _legPerp.crossVectors(EZ, _legDir).normalize();     // 무릎은 앞쪽(+x)으로
+    _legPerp.crossVectors(rEZ, _legDir).normalize();      // 무릎은 전방(+X)+위쪽
     _legKnee.copy(L.hip).addScaledVector(_legDir, a).addScaledVector(_legPerp, h);
     setLimb(L.thigh, L.hip, _legKnee);
-    setLimb(L.shin, _legKnee, rV1);
-    L.foot.position.set(rV1.x + 0.015, rV1.y + 0.028, rV1.z);
+    setLimb(L.shin, _legKnee, _pedal);
+    L.foot.position.set(_pedal.x + 0.015, _pedal.y + 0.028, _pedal.z);
     L.foot.rotation.z = 0.08;
   }
+}
+
+/* ---- 망토: Verlet 천 (가이드 2.3 준용, 월드 공간 시뮬레이션) ---- */
+const uSpeed = uniform(0.0);
+const CapeCloth = class {
+  constructor(w, h, segX, segY){
+    this.segX = segX; this.segY = segY;
+    this.nx = segX + 1; this.ny = segY + 1;
+    this.n = this.nx * this.ny;
+    this.pos = new Float32Array(this.n * 3);
+    this.prev = new Float32Array(this.n * 3);
+    this.pins = [];                       // {i, local:Vector3}
+    const geo = new THREE.PlaneGeometry(w, h, segX, segY);
+    geo.translate(0, -h/2, 0);            // 상단 attach 라인이 원점
+    this.geo = geo;
+    this.init = false;
+  }
+  idx(cx, cy){ return cy * this.nx + cx; }
+  setPins(list){ this.pins = list; }      // [{i, getWorld: (v)=>Vector3}]
+  reset(a, b){
+    // 상단 행은 핀 A~B 선분 위, 아래 행은 중력 방향으로 늘어뜨림
+    for (let cy=0; cy<this.ny; cy++){
+      for (let cx=0; cx<this.nx; cx++){
+        const i = this.idx(cx, cy) * 3;
+        const t = cx/(this.nx-1);
+        this.pos[i]   = a.x + (b.x-a.x)*t;
+        this.pos[i+1] = a.y + (b.y-a.y)*t - cy * (0.95/this.ny);
+        this.pos[i+2] = a.z + (b.z-a.z)*t - cy * 0.02;
+        this.prev[i] = this.pos[i]; this.prev[i+1] = this.pos[i+1]; this.prev[i+2] = this.pos[i+2];
+      }
+    }
+    this.init = true;
+  }
+  step(dt, anchorA, anchorB, wind){
+    if (!this.init) this.reset(anchorA, anchorB);
+    const p = this.pos, q = this.prev;
+    const g = -9.8 * dt * dt;
+    for (let i=0; i<this.n; i++){
+      const k = i*3;
+      const pinned = this.pins.find(pp => pp.i === i);
+      if (pinned){
+        const a = pinned.i === 0 ? anchorA : anchorB;
+        q[k] = p[k]; q[k+1] = p[k+1]; q[k+2] = p[k+2];
+        p[k] = a.x; p[k+1] = a.y; p[k+2] = a.z;
+        continue;
+      }
+      // 바람: 상단일수록 + 흔들림 노이즈
+      const row = Math.floor(i / this.nx);
+      const w = wind;
+      const fl = Math.sin(row*0.9 + time.value*7.0 + i*0.35) * 0.35 * (row/this.ny);
+      for (let c=0; c<3; c++){
+        const cur = p[k+c];
+        const vel = (cur - q[k+c]) * 0.985;
+        p[k+c] = cur + vel + (c === 0 ? (w.x + fl)*dt*dt : c === 1 ? g : (w.z - fl*0.6)*dt*dt);
+      }
+    }
+    // 제약: 구조(수평/수직) + 전단(대각선)
+    const restH = 0.62/this.segX, restV = 0.95/this.segY;
+    const restD = Math.hypot(restH, restV);
+    for (let it=0; it<4; it++){
+      for (let cy=0; cy<this.ny; cy++){
+        for (let cx=0; cx<this.nx; cx++){
+          const i = this.idx(cx, cy);
+          if (cx < this.segX) this._con(i, this.idx(cx+1, cy), restH);
+          if (cy < this.segY) this._con(i, this.idx(cx, cy+1), restV);
+          if (cx < this.segX && cy < this.segY){
+            this._con(i, this.idx(cx+1, cy+1), restD);
+            this._con(this.idx(cx+1, cy), this.idx(cx, cy+1), restD);
+          }
+        }
+      }
+      // 핀 강제
+      for (const pp of this.pins){
+        const k = pp.i*3;
+        const a = pp.i === 0 ? anchorA : anchorB;
+        p[k] = a.x; p[k+1] = a.y; p[k+2] = a.z;
+      }
+    }
+  }
+  _con(i, j, rest){
+    const p = this.pos;
+    const ki = i*3, kj = j*3;
+    const dx = p[kj]-p[ki], dy = p[kj+1]-p[ki+1], dz = p[kj+2]-p[ki+2];
+    const d = Math.sqrt(dx*dx+dy*dy+dz*dz) || 1e-6;
+    const diff = (d - rest)/d * 0.5;
+    const pi = this.pins.some(pp => pp.i === i), pj = this.pins.some(pp => pp.i === j);
+    const wi = pi ? 0 : (pj ? 1 : 0.5), wj = pj ? 0 : (pi ? 1 : 0.5);
+    p[ki]   += dx*diff*2*wi; p[ki+1] += dy*diff*2*wi; p[ki+2] += dz*diff*2*wi;
+    p[kj]   -= dx*diff*2*wj; p[kj+1] -= dy*diff*2*wj; p[kj+2] -= dz*diff*2*wj;
+  }
+  syncGeometry(){
+    const attr = this.geo.attributes.position;
+    attr.array.set(this.pos);
+    attr.needsUpdate = true;
+    this.geo.computeVertexNormals();
+    this.geo.computeBoundingSphere();
+  }
+};
+{
+  const cape = new CapeCloth(0.62, 0.95, 8, 16);
+  capeMat.colorNode = Fn( () => {
+    const n = mx_fractal_noise_float(positionWorld.mul(2.4), 3);
+    let c = LP(color(0x8E2430), color(0x5C1A22), n);
+    return c;
+  })();
+  capeMat.roughnessNode = F(0.88);
+  capeMat.metalnessNode = F(0);
+  const capeMesh = new THREE.Mesh(cape.geo, capeMat);
+  capeMesh.name = 'rider_cape';
+  capeMesh.castShadow = true;
+  capeMesh.frustumCulled = false;
+  scene.add(capeMesh);                       // 월드 공간 파티클 → 씬 루트
+  // 핀: 어깨 양쪽 (bikeRoot 로컬: x=좌우, y=1.50, z=-0.22 뒤측)
+  const pinALocal = new THREE.Vector3(0.26, 1.50, -0.22);
+  const pinBLocal = new THREE.Vector3(-0.26, 1.50, -0.22);
+  const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+  cape.setPins([{ i: 0, }, { i: cape.nx - 1 }]);
+  // idx(0,0)=0 (열0 행0), idx(nx-1,0)=nx-1 — PlaneGeometryuv와 열 방향 일치 확인 필요
+  let capeResetRef = new THREE.Vector3(1e9, 0, 0);
+  window.__capeStep = (dt) => {
+    bikeRoot.updateMatrixWorld();
+    pa.copy(pinALocal).applyMatrix4(bikeRoot.matrixWorld);
+    pb.copy(pinBLocal).applyMatrix4(bikeRoot.matrixWorld);
+    if (pa.distanceTo(capeResetRef) > 0.8){ cape.reset(pa, pb); capeResetRef.copy(pa); }
+    const sp = clamp(Math.abs(rider.speed), 0, 9.8);
+    const fx = Math.sin(rider.heading), fz = Math.cos(rider.heading);
+    const k = 0.55 + sp*0.5;
+    const wv = {                                   // 주의: 전역 wind 섀도잉 TDZ 방지
+      x: (-fx*sp*1.35 + wind.dir.x*0.5) * k,
+      z: (-fz*sp*1.35 + wind.dir.z*0.5) * k,
+    };
+    cape.step(Math.min(dt, 1/45), pa, pb, wv);
+    cape.syncGeometry();
+  };
+  window.__capeReset = () => { capeResetRef.set(1e9, 0, 0); };
 }
 
 /* ---- 상태 + 생성 위치 (성 문 앞 지선 도로) ---- */
@@ -303,77 +547,158 @@ const keys = {};
 window.addEventListener('keydown', e => { keys[e.code] = true; });
 window.addEventListener('keyup',   e => { keys[e.code] = false; });
 
+/* ---- 물리 (가이드 1.1 준용: +Z 전방, A=왼쪽=+1) ---- */
 function updateRider(dt){
-  const fwd = (keys.KeyW || keys.ArrowUp) ? 1 : 0;
+  const fwd = (keys.KeyW || keys.ArrowUp || keys.Space) ? 1 : 0;   // Space 크루즈
   const brk = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
   const steerIn = ((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0);
   const fx = Math.sin(rider.heading), fz = Math.cos(rider.heading);
 
-  // 경사 성분
-  const hA = getHeight(rider.pos.x + fx*0.6, rider.pos.z + fz*0.6);
-  const hB = getHeight(rider.pos.x - fx*0.6, rider.pos.z - fz*0.6);
-  const grade = (hA - hB) / 1.2;
+  const grade = (getHeight(rider.pos.x + fx*0.6, rider.pos.z + fz*0.6)
+               - getHeight(rider.pos.x - fx*0.6, rider.pos.z - fz*0.6)) / 1.2;
 
   let acc = 0;
   if (fwd) acc += 6.4 * (1 - clamp(rider.speed/9.8, 0, 1));
-  if (brk) acc -= (rider.speed > 0.2 ? 7.8 : 2.2);            // 후진은 느리게
-  acc -= 0.62 * rider.speed;                                   // 공기저항
-  acc -= grade * 9.8 * 0.52;                                   // 경사 중력
-  if (!isRoad(rider.pos.x, rider.pos.z)) acc -= 1.9 * Math.sign(rider.speed);  // 잔디 마찰
+  if (brk) acc -= (rider.speed > 0.2 ? 6.8 : 2.0);
+  acc -= 0.62 * rider.speed;                    // 공기저항
+  acc -= grade * 9.8 * 0.5;                     // 경사 중력
+  if (!isRoad(rider.pos.x, rider.pos.z)) acc -= 1.8 * Math.sign(rider.speed);  // 잔디 마찰
   rider.speed += acc * dt;
-  if (!fwd && !brk && Math.abs(rider.speed) < 0.12) rider.speed = 0;
-  rider.speed = clamp(rider.speed, -1.6, 9.8);
+  if (!fwd && !brk && Math.abs(rider.speed) < 0.15) rider.speed = 0;
+  rider.speed = clamp(rider.speed, -1.4, 9.8);
 
-  // 이동 + 물/급경사 차단
   const nx = rider.pos.x + fx*rider.speed*dt, nz = rider.pos.z + fz*rider.speed*dt;
   if (getHeight(nx, nz) < 1.15 || Math.abs(grade) > 0.52){
-    rider.speed *= -0.18;
+    rider.speed *= -0.18;                       // 물/급경사 반발
   } else {
     rider.pos.x = nx; rider.pos.z = nz;
   }
 
-  // 조향/기울기
   rider.steer = lerp(rider.steer, steerIn*0.44, 1 - Math.exp(-7*dt));
-  rider.heading += rider.speed * Math.tan(rider.steer) / 1.05 * dt;
+  rider.heading += rider.speed * Math.tan(rider.steer) / WHEELBASE * dt;
   rider.lean = lerp(rider.lean, -rider.steer * clamp(Math.abs(rider.speed), 0, 9) * 0.062, 1 - Math.exp(-5*dt));
 
-  // 접지 (앞/뒤 바퀴 2점 샘플)
-  const hF = getHeight(rider.pos.x + fx*0.525, rider.pos.z + fz*0.525);
-  const hR = getHeight(rider.pos.x - fx*0.525, rider.pos.z - fz*0.525);
-  rider.pos.y = (hF + hR) / 2;
-  rider.pitch = Math.atan2(hF - hR, 1.05);
+  // 접지: 앞/뒤 바퀴 2점 샘플 → 피치 (바퀴 접지 반지름 WR 만큼 들어올림)
+  const hF = getHeight(rider.pos.x + fx*WHEELBASE/2, rider.pos.z + fz*WHEELBASE/2);
+  const hR = getHeight(rider.pos.x - fx*WHEELBASE/2, rider.pos.z - fz*WHEELBASE/2);
+  rider.pos.y = (hF + hR)/2;
+  rider.pitch = Math.atan2(hR - hF, WHEELBASE);   // 앞바퀴가 낮으면 코는 아래
 
   bikeRoot.position.copy(rider.pos);
-  bikeRoot.rotation.set(rider.lean, rider.heading, rider.pitch);
+  bikeRoot.rotation.set(rider.pitch, rider.heading, 0);
+  bikeModel.rotation.z = rider.lean;              // 롤은 차체(래퍼)에
 
-  // 바퀴/크랭크/조향
+  // 바퀴/크랭크/조향 — 회전은 누적증분만
   rider.wheelRot += rider.speed * dt / WR;
-  rearWheel.rotation.z = -rider.wheelRot;
-  frontWheel.rotation.z = -rider.wheelRot;
+  rearWheel.rotation.x = rider.wheelRot;
+  frontWheel.rotation.x = rider.wheelRot;
   rider.crank += rider.speed * dt / WR / GEAR;
-  crankGroup.rotation.z = -rider.crank;
+  crankGroup.rotation.x = rider.crank;
   steerGroup.rotation.y = rider.steer * 0.9;
 
-  // 상체 숙임 + 다리 IK + 망토
-  torsoGroup.rotation.z = -clamp(Math.abs(rider.speed), 0, 9.8) * 0.014 - (fwd ? 0.035 : 0);
+  // 상체 숙임 (정지 ise 반세움) + 코너 시선 + 다리 IK + 망토
+  const stopped = Math.abs(rider.speed) < 0.06;
+  const leanT = stopped ? 0.02 : -clamp(Math.abs(rider.speed), 0, 9.8) * 0.014 - (fwd ? 0.035 : 0);
+  torsoGroup.rotation.z = lerp(torsoGroup.rotation.z, leanT, 1 - Math.exp(-4*dt));
+  if (riderHead) riderHead.rotation.y = lerp(riderHead.rotation.y, rider.steer*0.55, 1 - Math.exp(-5*dt));
   updateLegs();
   uSpeed.value = clamp(Math.abs(rider.speed)/9.8, 0, 1);
   uBikePos.value.set(rider.pos.x, rider.pos.y, rider.pos.z);
   uBikeOn.value = 1;
 }
 
-/* ---- 3인칭 카메라 ---- */
-const _camDes = new THREE.Vector3(), _camLook = new THREE.Vector3();
+/* ---- 3인칭 카메라 (가이드 1.3) + 마우스 드래그 시점 (좌클릭 유지) ---- */
+const _camDes = new THREE.Vector3(), _camLook = new THREE.Vector3(), _camBack = new THREE.Vector3();
+let dragLook = false, lookYaw = 0, lookPitch = 0;
+{
+  const cv = renderer.domElement;
+  cv.addEventListener('pointerdown', e => { if (e.button === 0) dragLook = true; });
+  window.addEventListener('pointerup',   () => { dragLook = false; });
+  window.addEventListener('pointercancel', () => { dragLook = false; });
+  window.addEventListener('pointermove', e => {
+    if (!dragLook) return;
+    lookYaw   = clamp(lookYaw   - e.movementX*0.0052, -2.6, 2.6);
+    lookPitch = clamp(lookPitch - e.movementY*0.0040, -0.5, 0.9);
+  });
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+}
 function updateRideCamera(dt){
   const fx = Math.sin(rider.heading), fz = Math.cos(rider.heading);
-  _camDes.set(rider.pos.x - fx*4.7, rider.pos.y + 2.2, rider.pos.z - fz*4.7);
+  // 드래그 offset: 후방 오프셋을 yaw 회전 + 고도
+  if (!dragLook){
+    lookYaw   = lerp(lookYaw, 0, 1 - Math.exp(-3.0*dt));
+    lookPitch = lerp(lookPitch, 0, 1 - Math.exp(-3.0*dt));
+  }
+  const cy = Math.cos(lookYaw), sy = Math.sin(lookYaw);
+  // 후방 벡터(-f)와 전방 리드(+f)를 lookYaw만큼 Y축 회전
+  const bx = -fx*cy - fz*sy, bz = fx*sy - fz*cy;             // R_y(yaw)·(-fx, -fz)
+  const lx =  fx*cy + fz*sy, lz = -fx*sy + fz*cy;            // R_y(yaw)·( fx,  fz)
+  _camDes.set(rider.pos.x + bx*4.7, rider.pos.y + 2.2 - lookPitch*1.6, rider.pos.z + bz*4.7);
   _camDes.y = Math.max(_camDes.y, getHeight(_camDes.x, _camDes.z) + 1.15);
-  camera.position.lerp(_camDes, 1 - Math.exp(-5.5*dt));
-  _camLook.set(rider.pos.x + fx*2.3, rider.pos.y + 1.35, rider.pos.z + fz*2.3);
+  // 저프레임 환경 대응: 실제 경과시간 기준 lerp + 모드 전환 시 원거리면 instant snap
+  const kLerp = 1 - Math.exp(-5.5 * Math.min(dt, 0.5));
+  if (camera.position.distanceTo(_camDes) > 25) camera.position.copy(_camDes);
+  else camera.position.lerp(_camDes, kLerp);
+  _camLook.set(rider.pos.x + lx*2.6, rider.pos.y + 1.6 + lookPitch*2.2, rider.pos.z + lz*2.6);
   camera.lookAt(_camLook);
   const fovT = 58 + clamp(Math.abs(rider.speed), 0, 10) * 1.05;
   camera.fov = lerp(camera.fov, fovT, 1 - Math.exp(-3*dt));
   camera.updateProjectionMatrix();
+}
+
+/* ---- 자기 검증 (가이드 1.4): ?selftest=1 — p9 루프가 프레임마다 호출 ---- */
+const SELFTEST = URLP.get('selftest') === '1';
+const st = {
+  on: SELFTEST, warm: 0, f: 0,
+  h0: 0, hW: 0, hA: 0, hD: 0,
+  p0: new THREE.Vector3(), wheel0: 0,
+  moved: 0, wheelSpin: 0, camMin: 99, camMax: 0,
+  done: false,
+};
+window.__selftest = st;
+function selftestTick(){
+  if (!st.on || st.done) return;
+  st.warm++;
+  const K = keys;
+  K.KeyW = false; K.KeyA = false; K.KeyD = false; K.KeyS = false;
+  if (st.warm <= 60) return;                    // settle (카메라 lerp 등)
+  const f = st.warm - 60;                        // 1..90 샘플
+  st.f = f;
+  if (f <= 25){ K.KeyW = true;
+    if (f === 1){ st.h0 = rider.heading; st.p0.copy(rider.pos); st.wheel0 = rider.wheelRot; }
+  } else if (f <= 40){ K.KeyW = true; K.KeyA = true;
+    if (f === 26) st.hW = rider.heading;
+    if (f === 40) st.hA = rider.heading;
+  } else if (f <= 55){ K.KeyW = true; K.KeyD = true;
+    if (f === 55) st.hD = rider.heading;
+  } else { K.KeyW = true; }
+  // 카메라 거리 샘플
+  const cd = camera.position.distanceTo(rider.pos);
+  st.camMin = Math.min(st.camMin, cd); st.camMax = Math.max(st.camMax, cd);
+  if (f === 90){
+    st.moved = rider.pos.distanceTo(st.p0);
+    st.wheelSpin = Math.abs(rider.wheelRot - st.wheel0);
+    const res = {
+      frames: 90,
+      steerLeft_dHeading: +(st.hA - st.hW).toFixed(4),
+      steerRight_dHeading: +(st.hD - st.hA).toFixed(4),
+      moved_m: +st.moved.toFixed(2),
+      wheelSpin_rad: +st.wheelSpin.toFixed(2),
+      camDist: [+st.camMin.toFixed(2), +st.camMax.toFixed(2)],
+      pass: {
+        steerLeft:  (st.hA - st.hW) > 0.05,
+        steerRight: (st.hD - st.hA) < -0.05,
+        moved:      st.moved > 3.0,
+        wheelSpin:  st.wheelSpin > 3.0,
+        camDist:    st.camMin >= 3.5 && st.camMax <= 6.5,
+      },
+    };
+    res.allPass = Object.values(res.pass).every(Boolean);
+    console.log('SELFTEST ' + JSON.stringify(res));
+    window.__SELFTEST_RESULT = res;
+    st.done = true;
+    K.KeyW = false;
+  }
 }
 
 // 초기 자세 1회 settle

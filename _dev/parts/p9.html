@@ -1,7 +1,8 @@
 /* ================= 11. MAIN LOOP ================= */
 const clock = new THREE.Clock();
 const viewFocus = new THREE.Vector2(0, 0);
-let camMode = 'intro';                 // 'intro' | 'ride' | 'test'
+let camMode = 'intro';
+if (URLP.get('selftest') === '1') camMode = 'ride';   // 자기 검증은 즉시 라이더 모드                 // 'intro' | 'ride' | 'test'
 let introT = R(0, 200);
 let readyFrames = 0;
 
@@ -39,21 +40,33 @@ if (camParam !== null && camParam !== ''){
   camera.updateProjectionMatrix();
 }
 
+let cinemaT = 0;
+const _cinemaDes = new THREE.Vector3();
+
 /* ---- 인트로 → 라이딩 전환 ---- */
 const titleEl = document.getElementById('title');
 const hintEl = document.getElementById('hint');
 function startRide(){
   if (camMode !== 'intro') return;
   camMode = 'ride';
+  AudioSys.start();
   titleEl.classList.add('fade');
-  hintEl.style.opacity = '1';
 }
 renderer.domElement.addEventListener('click', startRide);
 window.addEventListener('keydown', () => { startRide(); });
 
 /* ---- 프레임 ---- */
+const TURBO = clamp(parseFloat(URLP.get('turbosim') || '1'), 0.5, 4);   // 검증용 시뮬레이션 배속
 function renderFrame(){
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt = Math.min(clock.getDelta(), 0.05) * TURBO;
+  if (window.__selftest && window.__selftest.on) selftestTick();
+  if (window.__UI && window.__UI.paused){
+    // 일시정지: 시뮬레이션 정지, 렌더만 유지
+    if (renderPipeline) renderPipeline.render();
+    else renderer.render(scene, camera);
+    renderer.info.reset();
+    return;
+  }
   updateWind(dt);
   uWindStr.value = wind.strength;
   uWindDir.value.copy(wind.dir);
@@ -61,6 +74,22 @@ function renderFrame(){
   if (camMode === 'ride'){
     updateRider(dt);
     updateRideCamera(dt);
+    if (window.__capeStep) window.__capeStep(dt);
+    AudioSys.update(dt, rider.speed, isRoad(rider.pos.x, rider.pos.z));
+    viewFocus.set(rider.pos.x, rider.pos.z);
+  } else if (camMode === 'cinema'){
+    // 시네마: 라이더는 계속 달리고, 카메라는 천천히 공전
+    updateRider(dt);
+    if (window.__capeStep) window.__capeStep(dt);
+    AudioSys.update(dt, rider.speed, isRoad(rider.pos.x, rider.pos.z));
+    cinemaT += dt;
+    const ca = cinemaT*0.20;
+    _cinemaDes.set(rider.pos.x + Math.cos(ca)*9.5,
+                   rider.pos.y + 3.1 + Math.sin(cinemaT*0.33)*1.3,
+                   rider.pos.z + Math.sin(ca)*9.5);
+    _cinemaDes.y = Math.max(_cinemaDes.y, getHeight(_cinemaDes.x, _cinemaDes.z) + 1.0);
+    camera.position.lerp(_cinemaDes, 1 - Math.exp(-2.4*Math.min(dt, 0.5)));
+    camera.lookAt(rider.pos.x, rider.pos.y + 1.25, rider.pos.z);
     viewFocus.set(rider.pos.x, rider.pos.z);
   } else if (camMode === 'intro'){
     introT += dt;
@@ -72,13 +101,19 @@ function renderFrame(){
   }
   updateSunFocus(viewFocus.x, viewFocus.y);
   grassUpdate(viewFocus.x, viewFocus.y);
-  grassProcessPending(2600);
+  grassProcessPending(4200);
   updateDucks(dt);
   updatePteranodons(dt);
+  swimDucks.update(dt);
+  dragonMain.update(dt, camMode === 'ride' ? rider.pos : camera.position);
+  dragonFar.update(dt, null);
+  butterflies.update(dt);
   updateHUD(dt, camMode === 'ride' ? ` · ${Math.round(Math.abs(rider.speed)*3.6)} km/h` : '');
+  if (window.__UI) window.__UI.update(dt);
 
   if (renderPipeline) renderPipeline.render();
   else renderer.render(scene, camera);
+  renderer.info.reset();                       // P4-0: WebGPU는 프레임별 수동 reset
 
   if (readyFrames < 5){
     readyFrames++;
@@ -86,10 +121,57 @@ function renderFrame(){
       window.__READY = true;
       document.getElementById('loading').classList.add('fade');
       if (camMode === 'intro') titleEl.classList.remove('fade');
+      if (window.__UI) window.__UI.bakeMinimap();
       console.log('[ELDERIA] __READY');
     }
   }
 }
+// ---- P4-0: F2 = 드로 콜 감사 ----
+window.addEventListener('keydown', e => {
+  if (e.code === 'F2'){
+    e.preventDefault();
+    const rows = {};
+    let total = 0;
+    scene.traverse(o => {
+      if (!o.visible) return;
+      const isDraw = o.isMesh || o.isInstancedMesh || o.isPoints || o.isLine || o.isSprite;
+      if (!isDraw) return;
+      total++;
+      const inst = o.isInstancedMesh ? `(x${o.count})` : '';
+      const k = `${o.name || '(anonymous)'}|${o.type}${inst}`;
+      rows[k] = (rows[k] || 0) + 1;
+    });
+    const sorted = Object.entries(rows).sort((a,b) => b[1]-a[1]);
+    console.log('[AUDIT] visible draw objects: ' + total + ' | last-frame calls: ' + renderer.info.render.calls);
+    for (const [k, v] of sorted) console.log('[AUDIT] ' + v + '  ' + k);
+    window.__AUDIT = { total, calls: renderer.info.render.calls, rows: sorted };
+  }
+});
+
+// ---- 디버그 훅 (원인 추적용) ----
+window.__DBG = {
+  get camMode(){ return camMode; },
+  camera, rider, bikeRoot, scene, renderer,
+  info: () => {
+    const v = new THREE.Vector3();
+    bikeRoot.getWorldPosition(v);
+    const m = bikeRoot.matrixWorld.elements;
+    return {
+      camMode,
+      cam: camera.position.toArray().map(x => +x.toFixed(2)),
+      riderPos: rider.pos.toArray().map(x => +x.toFixed(2)),
+      bikeWorld: v.toArray().map(x => +x.toFixed(2)),
+      bikeMatrixNaN: m.some(x => !isFinite(x)),
+      bikeVisible: bikeRoot.visible,
+      bikeInScene: bikeRoot.parent === scene,
+      heading: +rider.heading.toFixed(2),
+      speed: +rider.speed.toFixed(2),
+      camDist: +camera.position.distanceTo(rider.pos).toFixed(2),
+      frameMeshes: (() => { let n = 0; bikeRoot.traverse(o => { if (o.isMesh) n++; }); return n; })(),
+    };
+  },
+};
+
 renderer.setAnimationLoop(renderFrame);
 
 window.addEventListener('resize', () => {

@@ -1,0 +1,528 @@
+/* ================= 7b. 연못 생태계 + 용 + 나비 (P4-4/P4-5) =================
+ * - 연못: 물 디스크(래디얼 수심 색 + 거품 + 물결 노멀), 갈대, 수련
+ * - 헤엄치는 오리: 어미 선두 + 새끼 일렬 추적(히스토리 버프), 플레이어 접근 시 회피
+ * - 용: 척추 Tube(가변 반경) + 날개막 CPU 업데이트, 성 주변 선회 + 간헐 저공 통과 이벤트
+ * - 나비: 꽃밭 위 인스턴싱 2 draw call
+ */
+setProgress(0.80, '연못 생태계…');
+await tick();
+
+/* ---- 연못 물 ---- */
+{
+  const wGeo = new THREE.CircleGeometry(POND.r*0.995, 56);
+  wGeo.rotateX(-Math.PI/2);
+  const wMat = new THREE.MeshStandardNodeMaterial();
+  wMat.colorNode = Fn( () => {
+    const dN = vec3(positionWorld.x.sub(POND.x), 0, positionWorld.z.sub(POND.z)).length().div(POND.r);
+    let c = LP(color(0x3FA79B), color(0x14504E), CL(dN.mul(1.25), 0, 1));      // 연두색 → 짙은 청록
+    const foam = CL(S(0.90, 0.995, dN), 0, 1).mul(float(0.75).add(mx_noise_float(positionWorld.mul(1.4).add(time.mul(0.35)), 0.2, 0)));
+    c = LP(c, color(0xEAF2EC), CL(foam, 0, 1));
+    return c;
+  })();
+  wMat.roughnessNode = F(0.06);
+  wMat.metalnessNode = F(0);
+  wMat.normalNode = Fn( () => {
+    const p = positionWorld;
+    const n1 = mx_noise_float(p.mul(0.55).add(time.mul(0.42)), 0.32, 0);
+    const n2 = mx_noise_float(p.mul(1.35).sub(time.mul(0.31)), 0.22, 0);
+    const e = 0.35;
+    const gx = mx_noise_float(p.add(vec3(e,0,0)).mul(0.55).add(time.mul(0.42)), 0.32, 0)
+                 .sub(mx_noise_float(p.sub(vec3(e,0,0)).mul(0.55).add(time.mul(0.42)), 0.32, 0));
+    const gz = mx_noise_float(p.add(vec3(0,0,e)).mul(0.55).add(time.mul(0.42)), 0.32, 0)
+                 .sub(mx_noise_float(p.sub(vec3(0,0,e)).mul(0.55).add(time.mul(0.42)), 0.32, 0));
+    return transformNormalToView(vec3(gx.mul(-2.2).add(n1.mul(0.12)), 1, gz.mul(-2.2).add(n2.mul(0.12))).normalize());
+  })();
+  const pondWater = new THREE.Mesh(wGeo, wMat);
+  pondWater.name = 'pond_water';
+  pondWater.position.set(POND.x, POND_Y + 0.02, POND.z);
+  pondWater.receiveShadow = true;
+  scene.add(pondWater);
+}
+
+/* ---- 갈대 (연못가, 1 draw call) + 수련 ---- */
+{
+  const reedGeo = new THREE.BufferGeometry();
+  reedGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+    -0.030, 0.00, 0,  0.030, 0.00, 0,
+    -0.022, 0.55, 0.02,  0.022, 0.55, 0.02,
+    -0.012, 0.85, 0.06,  0.012, 0.85, 0.06,
+     0.000, 1.05, 0.12,
+  ], 3));
+  reedGeo.setIndex([0,1,3, 0,3,2, 2,3,5, 2,5,4, 4,5,6]);
+  reedGeo.computeVertexNormals();
+  const rg = new THREE.InstancedBufferGeometry();
+  rg.index = reedGeo.index;
+  rg.setAttribute('position', reedGeo.attributes.position);
+  rg.setAttribute('normal', reedGeo.attributes.normal);
+  const REED_N = 260;
+  rg.instanceCount = REED_N;
+  const aRPos = new THREE.InstancedBufferAttribute(new Float32Array(REED_N*3), 3);
+  const aRScl = new THREE.InstancedBufferAttribute(new Float32Array(REED_N*2), 2);
+  const aRPh  = new THREE.InstancedBufferAttribute(new Float32Array(REED_N), 1);
+  rg.setAttribute('aRPos', aRPos); rg.setAttribute('aRScl', aRScl); rg.setAttribute('aRPh', aRPh);
+  const aRPosN = attribute('aRPos', 'vec3');
+  const aRSclN = attribute('aRScl', 'vec2');
+  const aRPhN  = attribute('aRPh', 'float');
+  const reedMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  reedMat.positionNode = Fn( () => {
+    const p = positionLocal;
+    const wp = aRPosN;
+    let q = vec3(p.x.mul(aRSclN.x), p.y.mul(aRSclN.y), p.z);
+    const t = CL(p.y, 0, 1.05), t2 = t.mul(t);
+    const sway = sin(time.mul(1.6).add(aRPhN).add(wp.x.mul(0.3))).mul(0.5).add(0.55);
+    const bend = sway.mul(uWindStr).mul(0.22).mul(t2);
+    return wp.add(q.add(vec3(uWindDir.x.mul(bend), 0, uWindDir.z.mul(bend))));
+  })();
+  reedMat.colorNode = Fn( () => {
+    const t = CL(positionLocal.y, 0, 1.05);
+    let c = LP(color(0x4E6B2E), color(0x8A9A4E), t);
+    c = LP(c, color(0x6B4A26), CL(S(0.82, 1.02, positionLocal.y), 0, 1));   // 이삭
+    return c;
+  })();
+  reedMat.roughnessNode = F(0.9); reedMat.metalnessNode = F(0);
+  const reeds = new THREE.Mesh(rg, reedMat);
+  reeds.name = 'pond_reeds';
+  reeds.frustumCulled = false;
+  scene.add(reeds);
+  {
+    const rr = mulberry32((SEED ^ 0x8EED) >>> 0);
+    for (let i=0; i<REED_N; i++){
+      const a = rr()*6.2832;
+      const dN = 0.84 + rr()*0.20;
+      const x = POND.x + Math.cos(a)*POND.r*dN;
+      const z = POND.z + Math.sin(a)*POND.r*dN;
+      const h = Math.max(getHeight(x, z), POND_Y - 0.4);
+      aRPos.array[i*3] = x; aRPos.array[i*3+1] = h - 0.05; aRPos.array[i*3+2] = z;
+      aRScl.array[i*2] = 0.8 + rr()*0.5;
+      aRScl.array[i*2+1] = 0.9 + rr()*0.9;
+      aRPh.array[i] = rr()*6.2832;
+    }
+  }
+  // 수련: 평평한 원판 인스턴싱
+  const padGeo = new THREE.CircleGeometry(1, 9);
+  padGeo.rotateX(-Math.PI/2);
+  const PAD_N = 34;
+  const padMat = new THREE.MeshStandardNodeMaterial();
+  padMat.colorNode = color(0x2E5B33).mul(float(0.9).add(mx_noise_float(positionWorld.mul(3.0), 0.1, 0)));
+  padMat.roughnessNode = F(0.5); padMat.metalnessNode = F(0);
+  const pads = new THREE.InstancedMesh(padGeo, padMat, PAD_N);
+  pads.name = 'pond_lilypads';
+  {
+    const pr = mulberry32((SEED ^ 0xDAAD) >>> 0);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    for (let i=0; i<PAD_N; i++){
+      const a = pr()*6.2832, dN = 0.15 + pr()*0.55;
+      const x = POND.x + Math.cos(a)*POND.r*dN;
+      const z = POND.z + Math.sin(a)*POND.r*dN;
+      e.set(0, pr()*6.28, 0); q.setFromEuler(e);
+      const s = 0.16 + pr()*0.16;
+      sc.set(s, 1, s);
+      m.compose(v.set(x, POND_Y + 0.045, z), q, sc);
+      pads.setMatrixAt(i, m);
+    }
+    pads.instanceMatrix.needsUpdate = true;
+  }
+  scene.add(pads);
+}
+
+/* ---- 헤엄치는 오리: 어미 + 새끼 5마리 일렬 (인스턴싱 1 draw call) ---- */
+const swimDucks = (() => {
+  const N = 6;
+  // 어미 몸통(병합): 몸 + 목/머리 + 부리
+  const bodyGeo = mergeGeometries(rNormSafe([duckBodyGeo(), duckHeadGeo(), duckBeakGeo()]), false);
+  const mat = new THREE.MeshStandardNodeMaterial();
+  mat.colorNode = Fn( () => {
+    // 등 회갈색 / 배 크림 (normalLocal.y 기반)
+    const belly = CL(normalLocal.y.negate(), 0, 1);
+    let c = LP(color(0x7A7264), color(0xD8CBA8), CL(belly.mul(1.4), 0, 1));
+    return c.mul(float(0.92).add(mx_noise_float(positionWorld.mul(6.0), 0.1, 0)));
+  })();
+  mat.roughnessNode = F(0.8); mat.metalnessNode = F(0);
+  const im = new THREE.InstancedMesh(bodyGeo, mat, N);
+  im.name = 'swim_ducks';
+  im.castShadow = true;
+  scene.add(im);
+  // 상태
+  const hist = [];                       // 어미 위치 히스토리 (최신 먼저)
+  const state = { t: 0, a: 0.8, flee: 0, fx: 0, fz: 0 };
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(),
+        _v = new THREE.Vector3(), _sc = new THREE.Vector3(), _look = new THREE.Vector3();
+  function leaderPos(t, a){
+    // 연못 내부 라소: 반지름이 서서히 변하는 타원 궤도
+    const r1 = POND.r*0.42 + Math.sin(t*0.21)*POND.r*0.10;
+    const r2 = POND.r*0.30 + Math.cos(t*0.17)*POND.r*0.08;
+    let x = POND.x + Math.cos(a)*r1;
+    let z = POND.z + Math.sin(a*1.31 + 0.7)*r2;
+    return [x, z];
+  }
+  function update(dt){
+    state.t += dt;
+    // 어미 각속도: 플레이어 가까우면 도망 (가속)
+    const dx0 = leaderPos(state.t, state.a)[0] - camera.position.x;
+    const dz0 = leaderPos(state.t, state.a)[1] - camera.position.z;
+    const pd = Math.hypot(dx0, dz0);
+    const speedMul = pd < 12 ? 2.4 : 1.0;
+    state.a += dt * 0.16 * speedMul;
+    let [lx, lz] = leaderPos(state.t, state.a);
+    // 회피 오프셋: 플레이어 반대 방향으로 밀려남
+    if (pd < 12){
+      const inv = 1/Math.max(pd, 0.01);
+      lx += dx0*inv*(12-pd)*0.55;
+      lz += dz0*inv*(12-pd)*0.55;
+      // 연못 안으로 클램프
+      const ddx = lx-POND.x, ddz = lz-POND.z;
+      const dd = Math.hypot(ddx, ddz);
+      const maxR = POND.r*0.8;
+      if (dd > maxR){ lx = POND.x + ddx/dd*maxR; lz = POND.z + ddz/dd*maxR; }
+    }
+    hist.unshift(lx, lz);
+    if (hist.length > 600) hist.length = 600;
+    // 새끼는 어미 히스토리를 간격 두고 추적
+    const bob = Math.sin(state.t*2.1)*0.03;
+    for (let i=0; i<N; i++){
+      const back = i === 0 ? 0 : Math.min(hist.length/2 - 2, i*13);
+      const hi = Math.floor(back)*2;
+      const hx = hist[hi] ?? lx, hz = hist[hi+1] ?? lz;
+      const hx2 = hist[Math.min(hist.length-2, hi+2)] ?? hx;
+      const hz2 = hist[Math.min(hist.length-1, hi+3)] ?? hz;
+      const yaw = Math.atan2(hx - hx2, hz - hz2);
+      _e.set(Math.sin(state.t*1.7 + i)*0.04, yaw, Math.sin(state.t*2.3 + i*1.3)*0.05, 'YXZ');
+      _q.setFromEuler(_e);
+      const s = i === 0 ? 1.0 : 0.62 + i*0.02;      // 새끼는 작게
+      _sc.set(s, s, s);
+      _m.compose(_v.set(hx, POND_Y + 0.10 + bob*(i===0?1:0.7), hz), _q, _sc);
+      im.setMatrixAt(i, _m);
+    }
+    im.instanceMatrix.needsUpdate = true;
+  }
+  return { update };
+})();
+function rNormSafe(gs){ return gs.map(g => (g.index ? g.toNonIndexed() : g)); }
+
+/* ---- 용 (가이드 6.2): 척추 Tube + 날개막 CPU + 선회/저공 이벤트 ---- */
+const Dragon = class {
+  constructor(opts){
+    const o = Object.assign({ len: 14, scale: 1, simple: false, orbitR: 120, orbitAlt: 52,
+                              omega: 0.10, center: CC, bank: 0.30 }, opts);
+    this.o = o;
+    this.group = new THREE.Group();
+    this.group.name = 'dragon';
+    this.a = R(0, 6.28);
+    this.flapPhase = R(0, 1);
+    this.glide = 0;
+    this.eventT = -1;                 // >=0 이면 저공 이벤트 진행 중
+    this.nextEvent = R(8, 16);
+    this.passTarget = new THREE.Vector3();
+    this._build();
+    scene.add(this.group);
+  }
+  _radiusAt(t){
+    if (t < 0.10) return 0.26 + t*1.2;                       // 목: 가늘게
+    if (t < 0.30) return 0.38 + (t-0.10)/0.20 * 0.50;        // 가슴: 굵게 (0.88)
+    if (t < 0.55) return 0.88 - (t-0.30)/0.25 * 0.34;        // 복부 → 꼬리 뿌리
+    return 0.54 * Math.pow(1 - (t-0.55)/0.45, 1.25) + 0.02;  // 꼬리 끝
+  }
+  _build(){
+    const o = this.o;
+    const rings = 44, rad = 10, len = o.len;
+    // --- 척추 Tube (가변 반경, 수동 생성) ---
+    const pos = [], aT = [], idx = [];
+    for (let i=0; i<=rings; i++){
+      const t = i/rings;
+      const z = -t*len;
+      const y = Math.sin(t*Math.PI*1.4)*0.55*(1-t*0.5);
+      const r = this._radiusAt(t);
+      for (let j=0; j<=rad; j++){
+        const a = j/rad*6.2832;
+        pos.push(Math.cos(a)*r, y + Math.sin(a)*r*0.9, z);
+        aT.push(t);
+      }
+    }
+    for (let i=0; i<rings; i++) for (let j=0; j<rad; j++){
+      const a = i*(rad+1)+j, b = a+rad+1;
+      idx.push(a, b, a+1, b, b+1, a+1);
+    }
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    bg.setAttribute('aT', new THREE.Float32BufferAttribute(aT, 1));
+    bg.setIndex(idx);
+    bg.computeVertexNormals();
+    // 척추 파동: TSL positionNode (꼬리일수록 크게)
+    this.bodyMat = new THREE.MeshStandardNodeMaterial();
+    const aTN = attribute('aT', 'float');
+    this.bodyMat.positionNode = Fn( () => {
+      const p = positionLocal;
+      const wave = sin(aTN.mul(7.0).sub(time.mul(3.4))).mul(0.42).mul(aTN);
+      const wave2 = sin(aTN.mul(13.0).sub(time.mul(5.1))).mul(0.10).mul(aTN);
+      return p.add(vec3(wave.add(wave2), sin(aTN.mul(5.0).sub(time.mul(2.6))).mul(0.18).mul(aTN), 0));
+    })();
+    this.bodyMat.colorNode = Fn( () => {
+      // 등 주황·적갈 / 배 크림 (normalLocal.y) + 비늘 worley
+      const belly = CL(normalLocal.y.negate(), 0, 1);
+      let c = LP(color(0xB4562A), color(0xE8D9B8), CL(belly.mul(1.5), 0, 1));
+      const sc = mx_worley_noise_float(positionWorld.mul(1.6));
+      c = c.mul(float(0.88).add(sc.mul(0.24)));
+      return c;
+    })();
+    this.bodyMat.roughnessNode = F(0.62);
+    this.bodyMat.metalnessNode = F(0.08);
+    this.bodyMat.normalNode = Fn( () => {
+      const sc = mx_worley_noise_float(positionWorld.mul(1.6));
+      const e = 0.2;
+      const gx = mx_worley_noise_float(positionWorld.add(vec3(e,0,0)).mul(1.6))
+                   .sub(mx_worley_noise_float(positionWorld.sub(vec3(e,0,0)).mul(1.6)));
+      const gy = mx_worley_noise_float(positionWorld.add(vec3(0,e,0)).mul(1.6))
+                   .sub(mx_worley_noise_float(positionWorld.sub(vec3(0,e,0)).mul(1.6)));
+      return transformNormalToView(normalWorld.add(vec3(gx.mul(2.2), gy.mul(2.2), 0)).normalize());
+    })();
+    const body = new THREE.Mesh(bg, this.bodyMat);
+    body.name = 'dragon_body';
+    body.castShadow = true;
+    this.group.add(body);
+    // --- 머리 (늘린 구 + 주둥이 + 뿔 2) ---
+    {
+      const hg = [];
+      const skull = new THREE.SphereGeometry(0.42, 14, 12);
+      xformGeo(skull, 0, 0.10, 0.34, 0, 0, 0, 0.85, 0.8, 1.25);
+      hg.push(skull);
+      const snout = new THREE.ConeGeometry(0.26, 0.75, 10);
+      xformGeo(snout, 0, 0.02, 0.95, Math.PI/2, 0, 0);
+      hg.push(snout);
+      for (const s of [1, -1]){
+        const horn = new THREE.ConeGeometry(0.07, 0.55, 7);
+        xformGeo(horn, s*0.20, 0.42, 0.05, -0.9, 0, s*0.35);
+        hg.push(horn);
+      }
+      const headMesh = new THREE.Mesh(mergeGeometries(rNormSafe(hg), false), this.bodyMat);
+      headMesh.name = 'dragon_head';
+      headMesh.castShadow = true;
+      this.group.add(headMesh);
+      // 눈
+      const eyeMat = new THREE.MeshStandardNodeMaterial();
+      eyeMat.colorNode = color(0xE8B23A);
+      eyeMat.roughnessNode = F(0.2);
+      const eyes = new THREE.InstancedMesh(new THREE.SphereGeometry(0.07, 8, 6), eyeMat, 2);
+      eyes.name = 'dragon_eyes';
+      const em = new THREE.Matrix4();
+      em.setPosition(0.24, 0.24, 0.52); eyes.setMatrixAt(0, em);
+      em.setPosition(-0.24, 0.24, 0.52); eyes.setMatrixAt(1, em);
+      this.group.add(eyes);
+    }
+    // --- 날개 2개 (팔 뼈 tube + 날개막 CPU 업데이트) ---
+    this.wings = [];
+    for (const side of [1, -1]){
+      const wg = new THREE.Group();
+      wg.name = side > 0 ? 'dragon_wingR' : 'dragon_wingL';
+      wg.position.set(side*0.55, 0.42, -len*0.16);
+      this.group.add(wg);
+      // 뼈: 위팔 + 아래팔 (기본 자세는 직선, 매 프레임 각도 갱신)
+      const boneMat = this.bodyMat;
+      const humerus = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 2.3, 7), boneMat);
+      humerus.name = 'dragon_humerus';
+      humerus.castShadow = true;
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.035, 2.5, 7), boneMat);
+      forearm.name = 'dragon_forearm';
+      forearm.castShadow = true;
+      wg.add(humerus, forearm);
+      // 날개막: 솔기 팬 — 어깨/팔꿈치/손목 + 몸통 쪽 추적점 3
+      const memGeo = new THREE.BufferGeometry();
+      const memVerts = new Float32Array(6*3);
+      memGeo.setAttribute('position', new THREE.BufferAttribute(memVerts, 3));
+      memGeo.setIndex([0,1,2, 0,2,3, 0,3,4, 0,4,5]);   // 솔기 팬: S-E-W-T1-T2-T3
+      const memMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+      memMat.colorNode = Fn( () => {
+        let c = LP(color(0x8A3E24), color(0xC4502E), mx_fractal_noise_float(positionWorld.mul(0.5), 2));
+        const vd = vec3(cameraPosition.x, 0, cameraPosition.z).sub(positionWorld).normalize();
+        const back = CL(vd.x.mul(-SUN_DIR.x).add(vd.z.mul(-SUN_DIR.z)), 0, 1);
+        c = LP(c, color(0xE8703A), back.mul(0.5));            // 역광 투과
+        return c;
+      })();
+      memMat.roughnessNode = F(0.85); memMat.metalnessNode = F(0);
+      const membrane = new THREE.Mesh(memGeo, memMat);
+      membrane.name = 'dragon_membrane';
+      membrane.castShadow = true;
+      membrane.frustumCulled = false;
+      wg.add(membrane);
+      this.wings.push({
+        side, wg, humerus, forearm, membrane, memVerts,
+        S: new THREE.Vector3(0, 0, 0),
+        E: new THREE.Vector3(), W: new THREE.Vector3(),
+        T1: new THREE.Vector3(side*0.35, -0.30, -1.4),
+        T2: new THREE.Vector3(side*0.30, -0.34, -2.9),
+        T3: new THREE.Vector3(side*0.20, -0.30, -4.3),
+      });
+    }
+    this.group.scale.setScalar(o.scale);
+    // 초기 중립 자세 1회 (막이 Degenerate 되지 않게)
+    for (const w of this.wings) this._wingPose(w, 0.12, 0.10);
+  }
+  _wingPose(w, flap, elbow){
+    // 윗팔: 어깨 S → 팔꿈치 E (Z축 회전 flap), 아래팔: E → 손목 W (추가 회전 elbow)
+    const s = w.side;
+    const a1 = flap * s;
+    const a2 = (flap + elbow) * s;
+    w.S.set(0, 0, 0);
+    w.E.set(Math.cos(a1)*2.3*s, Math.sin(a1)*2.3, -0.15);
+    w.W.copy(w.E).add(new THREE.Vector3(Math.cos(a2)*2.5*s, Math.sin(a2)*2.5, -0.75));
+    // 뼈 배치
+    placeSeg(w.humerus, w.S, w.E);
+    placeSeg(w.forearm, w.E, w.W);
+    // 날개막 정점 갱신
+    const v = w.memVerts;
+    const pts = [w.S, w.E, w.W, w.T1, w.T2, w.T3];
+    for (let i=0; i<6; i++){
+      v[i*3] = pts[i].x; v[i*3+1] = pts[i].y; v[i*3+2] = pts[i].z;
+    }
+    w.membrane.geometry.attributes.position.needsUpdate = true;
+    w.membrane.geometry.computeVertexNormals();
+  }
+  update(dt, playerPos){
+    const o = this.o;
+    this.a += dt * o.omega;
+    // 궤도 위치
+    const ox = o.center.x + Math.cos(this.a)*o.orbitR;
+    const oz = o.center.y + Math.sin(this.a)*o.orbitR;
+    const oy = o.orbitAlt + Math.sin(this.a*2.3)*5.5;
+    // 저공 이벤트: 플레이어 머리 위로 지나가기
+    this.nextEvent -= dt;
+    if (this.eventT < 0 && this.nextEvent <= 0 && playerPos){
+      this.eventT = 0;
+      this.passTarget.copy(playerPos);
+      this.passTarget.y = getHeight(this.passTarget.x, this.passTarget.z);
+    }
+    let px = ox, py = oy, pz = oz;
+    if (this.eventT >= 0){
+      this.eventT += dt;
+      const dur = 13;
+      const u = this.eventT/dur;
+      if (u >= 1){ this.eventT = -1; this.nextEvent = R(24, 46); }
+      else {
+        const w = Math.sin(Math.PI*u)**2;              // 0→1→0
+        const lx = this.passTarget.x, lz = this.passTarget.z;
+        px = lerp(ox, lx, w*0.9);
+        pz = lerp(oz, lz, w*0.9);
+        py = lerp(oy, this.passTarget.y + 17, w);
+      }
+    }
+    // 속도 (유한차분) → 방향
+    const nx = px - this.group.position.x, ny = py - this.group.position.y, nz = pz - this.group.position.z;
+    this.group.position.set(px, py, pz);
+    const hs = Math.hypot(nx, nz);
+    if (hs > 1e-4){
+      const yaw = Math.atan2(nx, nz);
+      const pitch = -Math.atan2(ny, Math.max(hs, 0.001))*0.7;
+      this.group.rotation.order = 'YXZ';
+      this.group.rotation.y = yaw;
+      this.group.rotation.x = lerp(this.group.rotation.x, pitch, 0.15);
+      // 선회 bank (이벤트 중에는 완만하게)
+      const bankT = o.bank * (this.eventT >= 0 ? 0.3 : 1);
+      this.group.rotation.z = lerp(this.group.rotation.z, bankT, 0.05);
+    }
+    // 날갯짓: 내리치기 40% (빠름) + 올리기 60% (느림), 2~3번 후 글라이드
+    this.flapPhase += dt * (this.glide > 0 ? 0.0 : 0.55);
+    if (this.flapPhase >= 1){
+      this.flapPhase -= 1;
+      this.glideCount = (this.glideCount || 0) + 1;
+      if (this.glideCount >= 3){ this.glide = R(2.5, 4.5); this.glideCount = 0; }
+    }
+    if (this.glide > 0) this.glide -= dt;
+    let flap, elbow;
+    if (this.glide > 0){
+      flap = 0.10 + Math.sin(time.value*1.4)*0.035;    // 활공: 거의 펴고 미세 보정
+      elbow = 0.06;
+    } else {
+      const ph = this.flapPhase;
+      if (ph < 0.4){ const u = ph/0.4; const e = 1-(1-u)*(1-u); flap = lerp(0.62, -0.52, e); elbow = 0.18 + 0.30*e; }
+      else { const u = (ph-0.4)/0.6; const e = u*u*(3-2*u); flap = lerp(-0.52, 0.62, e); elbow = 0.48 - 0.34*e; }
+    }
+    if (o.simple){
+      for (const w of this.wings){
+        w.wg.rotation.z = flap * w.side * 0.8;         // 단순: 뼈/막 업데이트 생략
+      }
+    } else {
+      for (const w of this.wings) this._wingPose(w, flap, elbow);
+      // 내리치기 때 몸이 살짝 뜬다
+      const lift = this.glide > 0 ? 0 : Math.max(0, -Math.sin(this.flapPhase*6.2832*2))*0.12;
+      this.group.position.y += lift;
+    }
+  }
+};
+function placeSeg(mesh, a, b){
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  const d = new THREE.Vector3().copy(b).sub(a);
+  const len = d.length();
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), d.normalize());
+  mesh.scale.set(1, len, 1);
+}
+function xformGeo(geo, x, y, z, rx=0, ry=0, rz=0, sx=1, sy, sz){
+  if (sy === undefined){ sy = sx; sz = sx; }
+  const e = new THREE.Euler(rx, ry, rz);
+  geo.applyMatrix4(new THREE.Matrix4().compose(
+    new THREE.Vector3(x,y,z), new THREE.Quaternion().setFromEuler(e), new THREE.Vector3(sx,sy,sz)));
+  return geo;
+}
+const dragonMain = new Dragon({ len: 15, scale: 1.15, orbitR: 95, orbitAlt: 42, omega: 0.115, bank: 0.32 });
+const dragonFar  = new Dragon({ len: 11, scale: 0.6,  orbitR: 330, orbitAlt: 92, omega: 0.055, bank: 0.22, simple: true });
+
+/* ---- 나비: 꽃밭 위 (2 draw call) ---- */
+const butterflies = (() => {
+  const N = 36;
+  const wingGeo = new THREE.BufferGeometry();
+  wingGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+    0, 0, 0,   0.10, 0.015, 0.05,   0.085, 0.01, -0.06,
+  ], 3));
+  wingGeo.computeVertexNormals();
+  const mat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  mat.colorNode = color(0xE8A23C).mul(float(0.9).add(mx_noise_float(positionWorld.mul(4.0), 0.12, 0)));
+  mat.roughnessNode = F(0.7);
+  const imL = new THREE.InstancedMesh(wingGeo, mat, N);
+  const imR = new THREE.InstancedMesh(wingGeo, mat, N);
+  imL.name = 'butterfly_L'; imR.name = 'butterfly_R';
+  scene.add(imL, imR);
+  const st = [];
+  const br = mulberry32((SEED ^ 0xB0B0) >>> 0);
+  for (let i=0; i<N; i++){
+    // 꽃 군집 근처에서 시작
+    let x=0, z=0;
+    for (let k=0; k<40; k++){
+      const a = br()*6.2832, r = 40 + br()*300;
+      x = Math.cos(a)*r; z = Math.sin(a)*r;
+      if (fbm(x*0.011+220, z*0.011+220, 3) > 0.55) break;
+    }
+    st.push({ x, z, y: getHeight(x,z)+1.4, vx: 0, vz: 0, ph: br()*6.28, sp: 0.8+br()*0.8 });
+  }
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(),
+        _v = new THREE.Vector3(), _one = new THREE.Vector3(1,1,1);
+  function update(dt){
+    const t = time.value;
+    for (let i=0; i<N; i++){
+      const b = st[i];
+      // 노이즈 주행
+      const ax = Math.sin(t*0.7 + b.ph)*1.6 + Math.sin(t*2.3 + b.ph*2)*0.5;
+      const az = Math.cos(t*0.6 + b.ph*1.7)*1.6 + Math.cos(t*2.1 + b.ph)*0.5;
+      b.vx = lerp(b.vx, ax*b.sp, 0.03);
+      b.vz = lerp(b.vz, az*b.sp, 0.03);
+      b.x += b.vx*dt*3.2; b.z += b.vz*dt*3.2;
+      const h = getHeight(b.x, b.z);
+      if (h < 1.5){ b.x *= 0.98; b.z *= 0.98; }
+      b.y = lerp(b.y, h + 1.1 + Math.sin(t*1.3+b.ph)*0.7, 0.05);
+      const heading = Math.atan2(b.vx, b.vz);
+      const flap = Math.sin(t*17 + b.ph)*0.95;      // 날개 펄럭임 (전방 Z축 기준 회전)
+      _e.set(0, heading, flap, 'YXZ'); _q.setFromEuler(_e);
+      _m.compose(_v.set(b.x, b.y, b.z), _q, _one);
+      imL.setMatrixAt(i, _m);
+      // 오른쪽 날개: 같은 진행 방향 + x미러(매트릭스 scale)
+      _e.set(0, heading, -flap, 'YXZ'); _q.setFromEuler(_e);
+      const mr = new THREE.Matrix4().compose(_v.set(b.x, b.y, b.z), _q, _one);
+      mr.scale(_one.set(-1, 1, 1));
+      imR.setMatrixAt(i, mr);
+      _one.set(1, 1, 1);
+    }
+    imL.instanceMatrix.needsUpdate = true;
+    imR.instanceMatrix.needsUpdate = true;
+  }
+  return { update };
+})();
+
+setProgress(0.84, '생태계 완료');
+await tick();

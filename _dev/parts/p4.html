@@ -2,7 +2,7 @@
 setProgress(0.64, '잔디 심는 중…');
 await tick();
 
-const GCELL = 34;
+const GCELL = 24;   // P4-3: 청크 축소 → 카메라 주변 밀도 향상
 const GRASS = {
   count: Q.grass, ccX: undefined, ccZ: undefined,
   aPos: null, aRotY: null, aScale: null, aPhase: null, aRand: null,
@@ -107,10 +107,11 @@ scene.add(grassMesh);
 /* 배치 validity: 높이/경사/도로/성 광장 제외 (지형 재질 규칙과 동일) */
 function grassSlotValid(x, z){
   const h = getHeight(x, z);
-  if (h < 1.5 || h > 30) return false;
+  if (h < 1.5 || h > 38) return false;   // 성 언덕(~35m)도 잔디 허용
   const rn = roadNear(x, z);
-  if (rn.i >= 0 && rn.d < 6.4) return false;
+  if (rn.i >= 0 && rn.d < 5.9) return false;   // 도로 가장자리 1~3m에 가장 빽빽 (가이드 4.3)
   if (Math.hypot(x-CC.x, z-CC.y) < PLATEAU_R + 5) return false;
+  if (Math.hypot(x-POND.x, z-POND.z) < POND.r*0.97) return false;   // 연못 제외
   const e = 1.6;
   const sx = (getHeight(x+e, z) - getHeight(x-e, z)) / (2*e);
   const sz = (getHeight(x, z+e) - getHeight(x, z-e)) / (2*e);
@@ -181,6 +182,137 @@ function grassProcessPending(budget = 3000){
   if (n) grassMarkDirty();
 }
 
+
+/* ================= 5b. FLOWERS (P4-3): 길가 + 노이즈 군집, 1 draw call ================= */
+{
+  const FLOWER_N = 9000;
+  // 줄기(카드 2삼각형, part 0) + 꽃머리(6각 원판, part 1) 병합
+  const fpos = [], fnor = [], fpart = [], fidx = [];
+  // 줄기
+  fpos.push(-0.009, 0.0, 0.0,  0.009, 0.0, 0.0,  0.007, 0.34, 0.012,  -0.007, 0.34, 0.012);
+  for (let i=0;i<4;i++) fnor.push(0, 0.25, 1);
+  fpart.push(0,0,0,0);
+  fidx.push(0,1,2, 0,2,3);
+  // 꽃머리: 중심 + 6각 테두리 (y=0.365, xz 반지름 0.052)
+  const hy = 0.365, hz = 0.012, hr = 0.052;
+  fpos.push(0, hy, hz);
+  fnor.push(0, 1, 0.25);
+  fpart.push(1);
+  for (let k=0;k<6;k++){
+    const a = k/6*6.2832;
+    fpos.push(Math.cos(a)*hr, hy - 0.012, hz + Math.sin(a)*hr);
+    fnor.push(0, 1, 0.25);
+    fpart.push(1);
+  }
+  for (let k=0;k<6;k++) fidx.push(0, 1+k, 1+(k+1)%6);
+  const fGeoBase = new THREE.BufferGeometry();
+  fGeoBase.setAttribute('position', new THREE.Float32BufferAttribute(fpos, 3));
+  fGeoBase.setAttribute('normal', new THREE.Float32BufferAttribute(fnor, 3));
+  fGeoBase.setAttribute('aPart', new THREE.Float32BufferAttribute(fpart, 1));
+  fGeoBase.setIndex(fidx);
+
+  const fg = new THREE.InstancedBufferGeometry();
+  fg.index = fGeoBase.index;
+  fg.setAttribute('position', fGeoBase.attributes.position);
+  fg.setAttribute('normal', fGeoBase.attributes.normal);
+  fg.setAttribute('aPart', fGeoBase.attributes.aPart);
+
+  const aFPos = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_N*3), 3);
+  const aFRot = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_N), 1);
+  const aFScl = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_N), 1);
+  const aFPh  = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_N), 1);
+  const aFCol = new THREE.InstancedBufferAttribute(new Float32Array(FLOWER_N*3), 3);
+  fg.setAttribute('aFPos', aFPos);
+  fg.setAttribute('aFRot', aFRot);
+  fg.setAttribute('aFScl', aFScl);
+  fg.setAttribute('aFPh', aFPh);
+  fg.setAttribute('aFCol', aFCol);
+
+  const aFPosN = attribute('aFPos', 'vec3');
+  const aFRotN = attribute('aFRot', 'float');
+  const aFSclN = attribute('aFScl', 'float');
+  const aFPhN  = attribute('aFPh', 'float');
+  const aFColN = attribute('aFCol', 'vec3');
+  const aPartN = attribute('aPart', 'float');
+
+  const flowerMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  flowerMat.positionNode = Fn( () => {
+    const p = positionLocal;
+    const ca = cos(aFRotN), sa = sin(aFRotN);
+    const sc = aFSclN;
+    let q = vec3(p.x.mul(sc).mul(ca).add(p.z.mul(sa)), p.y.mul(sc), p.x.mul(sa.negate()).add(p.z.mul(ca)));
+    const t = CL(p.y, 0, 0.4).div(0.4), t2 = t.mul(t);
+    const wp = aFPosN;
+    const gust = sin(time.mul(1.9).add(aFPhN).add(wp.x.mul(0.14)).add(wp.z.mul(0.11))).mul(0.5)
+               .add(sin(time.mul(4.6).add(aFPhN.mul(1.7))).mul(0.2)).add(0.66);
+    const bend = gust.mul(uWindStr).mul(0.30).mul(t2);
+    let off = vec3(uWindDir.x.mul(bend), F(0), uWindDir.z.mul(bend));
+    const dv = vec3(wp.x, 0, wp.z).sub(vec3(uBikePos.x, 0, uBikePos.z));
+    const db = dv.length();
+    const push = CL(float(1).sub(db.div(uBikeR)), 0, 1).mul(uBikeOn).mul(t2).mul(0.5);
+    off = off.add(dv.div(db.max(0.001)).mul(push).mul(vec3(1, 0.25, 1)));
+    const dcam = vec3(wp.x, 0, wp.z).sub(vec3(cameraPosition.x, 0, cameraPosition.z)).length();
+    const fade = float(1).sub(S(36, 50, dcam));
+    return wp.add(q.add(off).mul(CL(fade, 0, 1)));
+  })();
+  flowerMat.colorNode = Fn( () => {
+    const isHead = CL(aPartN, 0.5, 1.5);
+    const stemC = color(0x4A6B2A).mul(float(0.9).add(mx_noise_float(vec3(aFPosN.x, 0, aFPosN.z).mul(0.5), 0.14, 0)));
+    // 꽃reece 중심은 어둡게 (중심 꼭지점은 반경 0)
+    const rd = positionLocal.xz.sub(vec2(0, 0.012)).length();   // 꽃머리 중심까지의 xz 거리
+    const ctr = CL(float(1).sub(S(0.010, 0.034, rd)), 0, 1);
+    const petal = aFColN.mul(float(0.92).add(mx_noise_float(vec3(aFPosN.x, aFPosN.z, 0).mul(2.2), 0.1, 0)));
+    const headC = LP(petal, color(0x3A2E16), ctr.mul(0.85));
+    return LP(stemC, headC, isHead);
+  })();
+  flowerMat.roughnessNode = F(0.8);
+  flowerMat.metalnessNode = F(0);
+
+  const flowerMesh = new THREE.Mesh(fg, flowerMat);
+  flowerMesh.name = 'flowers';
+  flowerMesh.frustumCulled = false;
+  scene.add(flowerMesh);
+
+  // 배치: 길 가장자리 띠(6~11.5m) + 노이즈 군집 들판
+  const fr = mulberry32((SEED ^ 0xF1A4) >>> 0);
+  const PALETTE = [
+    [0.86, 0.17, 0.12],   // 양귀비 red
+    [0.95, 0.93, 0.86],   // 데이지 white
+    [0.95, 0.78, 0.16],   // 노란 꽃
+    [0.56, 0.36, 0.76],   // 루핀 purple
+  ];
+  let placed = 0, tries = 0;
+  while (placed < FLOWER_N && tries < FLOWER_N * 60){
+    tries++;
+    const a = fr()*6.2832, r = Math.sqrt(fr())*R_ISLAND*0.9;
+    const x = Math.cos(a)*r, z = Math.sin(a)*r;
+    const h = getHeight(x, z);
+    if (h < 2.2 || h > 34) continue;
+    if (Math.hypot(x-CC.x, z-CC.y) < PLATEAU_R + 8) continue;
+    if (Math.hypot(x-POND.x, z-POND.z) < POND.r*1.02) continue;   // 연못 제외
+    const rn = roadNear(x, z);
+    const onEdge = rn.i >= 0 && rn.d > 6.0 && rn.d < 11.5;
+    const cluster = fbm(x*0.011+220, z*0.011+220, 3) > 0.545;
+    if (!onEdge && !cluster) continue;
+    if (!onEdge && fr() < 0.4) continue;
+    const i3 = placed*3;
+    aFPos.array[i3] = x; aFPos.array[i3+1] = h - 0.02; aFPos.array[i3+2] = z;
+    aFRot.array[placed] = fr()*6.2832;
+    aFScl.array[placed] = 0.75 + fr()*0.6;
+    aFPh.array[placed] = fr()*6.2832;
+    const ci = (fr()*PALETTE.length)|0;
+    const jitter = 0.88 + fr()*0.24;
+    aFCol.array[i3]   = PALETTE[ci][0]*jitter;
+    aFCol.array[i3+1] = PALETTE[ci][1]*jitter;
+    aFCol.array[i3+2] = PALETTE[ci][2]*jitter;
+    placed++;
+  }
+  fg.instanceCount = placed;
+  console.log('[ELDERIA] flowers placed:', placed);
+  setProgress(0.74, `꽃 배치: ${placed}`);
+  await tick();
+}
+
 /* ================= 6. TREES & ROCKS ================= */
 import { TreeGenerator, createTreeMaterial } from 'three/addons/generators/TreeGenerator.js';
 setProgress(0.76, '나무 생성 중…');
@@ -218,9 +350,10 @@ for (let tries=0; tries<30000 && treeSpots.length<225; tries++){
   const a = rng()*Math.PI*2, r = Math.sqrt(rng())*R_ISLAND*0.93;
   const x = Math.cos(a)*r, z = Math.sin(a)*r;
   const h = getHeight(x, z);
-  if (h < 2.4 || h > 30) continue;
+  if (h < 2.4 || h > 36) continue;
   const rn = roadNear(x, z); if (rn.i >= 0 && rn.d < 8.5) continue;
   if (Math.hypot(x-CC.x, z-CC.y) < PLATEAU_R + 18) continue;
+  if (Math.hypot(x-POND.x, z-POND.z) < POND.r*1.15) continue;
   const e = 2.2;
   const sx = (getHeight(x+e,z)-getHeight(x-e,z))/(2*e), sz = (getHeight(x,z+e)-getHeight(x,z-e))/(2*e);
   if (sx*sx+sz*sz > 0.25) continue;

@@ -1,0 +1,260 @@
+/* ================= 7c. 게임 UI (P4-7): 로고/버튼/속도계/미니맵/키안내/일시정지 =================
+ * 전부 JS로 DOM 생성 (단일 파일 제약). 오디오는 클릭 후 시작 (p10).
+ */
+setProgress(0.86, 'UI 조립 중…');
+await tick();
+
+const UI = (() => {
+  const css = document.createElement('style');
+  css.textContent = `
+  #ui-logo{position:fixed;left:16px;top:14px;z-index:30;pointer-events:none;display:flex;gap:10px;align-items:center;
+    opacity:0;transition:opacity .8s;text-shadow:0 2px 10px rgba(0,20,40,.6);}
+  #ui-logo .t{font-size:22px;font-weight:800;letter-spacing:.12em;
+    background:linear-gradient(180deg,#fff,#cfe6ff 60%,#9ec7ee);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  #ui-logo .s{font-size:10px;letter-spacing:.3em;color:#dce9f8;opacity:.85;margin-top:2px;}
+  #ui-btns{position:fixed;right:14px;top:14px;z-index:30;display:flex;gap:8px;opacity:0;transition:opacity .8s;}
+  .ubtn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.35);
+    background:rgba(20,34,54,.42);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+    color:#eaf3ff;font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;
+    transition:background .2s, transform .1s;user-select:none;}
+  .ubtn:hover{background:rgba(60,90,130,.55);}
+  .ubtn:active{transform:scale(.92);}
+  .ubtn.off{opacity:.45;}
+  #ui-speed{position:fixed;left:16px;bottom:16px;z-index:30;pointer-events:none;opacity:0;transition:opacity .8s;
+    display:flex;align-items:center;gap:10px;text-shadow:0 2px 8px rgba(0,15,35,.7);}
+  #ui-speed .num{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1;}
+  #ui-speed .unit{font-size:11px;letter-spacing:.18em;color:#cfe0f2;}
+  #ui-speed .dist{font-size:11px;color:#bcd2e8;margin-top:3px;font-variant-numeric:tabular-nums;}
+  #ui-hint{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:30;pointer-events:none;
+    display:flex;gap:10px;align-items:center;opacity:0;transition:opacity .8s;
+    background:rgba(14,26,44,.4);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);
+    border:1px solid rgba(255,255,255,.18);border-radius:20px;padding:6px 14px;}
+  .kcap{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;
+    border-radius:5px;border:1px solid rgba(255,255,255,.4);border-bottom-width:2px;background:rgba(255,255,255,.12);
+    font-size:10px;font-weight:700;color:#f92;}
+  .kcap{color:#fff;}
+  .kh{font-size:10.5px;color:#d7e5f4;letter-spacing:.04em;margin-right:2px;}
+  #ui-map{position:fixed;right:14px;bottom:16px;z-index:30;pointer-events:none;opacity:0;transition:opacity .8s;}
+  #ui-pause{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;
+    background:rgba(4,8,16,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);}
+  #ui-pause .box{text-align:center;}
+  #ui-pause h2{margin:0 0 8px;font-size:30px;letter-spacing:.2em;}
+  #ui-pause p{margin:0;font-size:12px;color:#bcd2e8;letter-spacing:.1em;}
+  `;
+  document.head.appendChild(css);
+
+  const el = (tag, id, parent, html) => {
+    const e = document.createElement(tag);
+    if (id) e.id = id;
+    if (html !== undefined) e.innerHTML = html;
+    (parent || document.body).appendChild(e);
+    return e;
+  };
+
+  /* ---- 로고 (좌상단): 오리지널 SVG 해图标 + 세계 이름 ---- */
+  const logo = el('div', 'ui-logo');
+  logo.innerHTML = `
+    <svg width="34" height="34" viewBox="0 0 34 34">
+      <g stroke="#ffd98a" stroke-width="1.6" stroke-linecap="round">
+        ${Array.from({length:12}, (_,i) => {
+          const a = i/12*Math.PI*2;
+          return `<line x1="${17+Math.cos(a)*8.5}" y1="${17+Math.sin(a)*8.5}" x2="${17+Math.cos(a)*13.5}" y2="${17+Math.sin(a)*13.5}"/>`;
+        }).join('')}
+      </g>
+      <circle cx="17" cy="17" r="6.4" fill="#8a5a2a"/>
+      <circle cx="17" cy="17" r="6.4" fill="none" stroke="#5c3a18" stroke-width="1"/>
+    </svg>
+    <div><div class="t">ELDERIA</div><div class="s">바람의 섬 · THE WINDWARD ISLE</div></div>`;
+
+  /* ---- 버튼 3개 (우상단): 사운드 / 시네마 카메라 / 일시정지 ---- */
+  const btns = el('div', 'ui-btns');
+  const bSound = el('button', 'ub-sound', btns, '♪');
+  const bCam   = el('button', 'ub-cam',   btns, '🎥');
+  const bPause = el('button', 'ub-pause', btns, '❚❚');
+  bSound.title = '사운드 on/off';
+  bCam.title = '시네마 카메라 (V)';
+  bPause.title = '일시정지 (Esc/P)';
+
+  /* ---- 속도계 (좌하단): SVG 호 게이지 ---- */
+  const speedBox = el('div', 'ui-speed');
+  speedBox.innerHTML = `
+    <svg width="86" height="86" viewBox="0 0 86 86">
+      <circle cx="43" cy="43" r="36" fill="rgba(10,22,40,.35)" stroke="rgba(255,255,255,.25)" stroke-width="1"/>
+      <circle id="ui-gauge" cx="43" cy="43" r="30" fill="none" stroke="#7fd4a8" stroke-width="5"
+        stroke-linecap="round" stroke-dasharray="141.3 188.4" stroke-dashoffset="141.3"
+        transform="rotate(135 43 43)"/>
+      <text id="ui-kmh" x="43" y="47" text-anchor="middle" font-size="21" font-weight="800" fill="#fff">0</text>
+      <text x="43" y="61" text-anchor="middle" font-size="8" letter-spacing="2" fill="#bcd2e8">KM/H</text>
+    </svg>
+    <div><div class="dist" id="ui-dist">0.00 km</div></div>`;
+  const gauge = document.getElementById('ui-gauge');
+  const kmhEl = document.getElementById('ui-kmh');
+  const distEl = document.getElementById('ui-dist');
+
+  /* ---- 키 안내 (하단 중앙) ---- */
+  const hint = el('div', 'ui-hint');
+  hint.innerHTML = `
+    <span class="kcap">W</span><span class="kh">페달</span>
+    <span class="kcap">A</span><span class="kcap">D</span><span class="kh">조향</span>
+    <span class="kcap">S</span><span class="kh">브레이크</span>
+    <span class="kcap" style="min-width:44px">Space</span><span class="kh">크루즈</span>
+    <span class="kcap">V</span><span class="kh">시네마</span>
+    <span class="kh" style="opacity:.7">| 드래그: 둘러보기</span>`;
+
+  /* ---- 미니맵 (우하단): 시작 시 1회 구워 캐싱 ---- */
+  const mapBox = el('div', 'ui-map');
+  const mapCv = document.createElement('canvas');
+  mapCv.width = mapCv.height = 168;
+  mapCv.style.borderRadius = '50%';
+  mapCv.style.border = '1px solid rgba(255,255,255,.3)';
+  mapCv.style.boxShadow = '0 2px 14px rgba(0,10,30,.5)';
+  mapBox.appendChild(mapCv);
+  const mapBase = document.createElement('canvas');   // 오프라인 베이스
+  mapBase.width = mapBase.height = 168;
+
+  function bakeMinimap(){
+    const g = mapBase.getContext('2d');
+    const N = 168, WORLDView = 760;                   // 섬 전체 + 여백
+    const img = g.createImageData(N, N);
+    for (let j=0; j<N; j++) for (let i=0; i<N; i++){
+      const x = (i/N - 0.5)*WORLDView, z = (j/N - 0.5)*WORLDView;
+      const h = getHeight(x, z);
+      let r, gg, b;
+      if (h < 0.4){ r=36; gg=84; b=128; }
+      else if (h < 2.2){ r=196; gg=178; b=132; }
+      else if (h < 14){ const t=(h-2.2)/11.8; r=76+t*30; gg=122+t*26; b=56+t*10; }
+      else if (h < 26){ r=128; gg=118; b=102; }
+      else { r=226; gg=230; b=234; }
+      const k = (j*N+i)*4;
+      img.data[k]=r; img.data[k+1]=gg; img.data[k+2]=b; img.data[k+3]=255;
+    }
+    g.putImageData(img, 0, 0);
+    // 도로
+    g.strokeStyle = 'rgba(240,225,190,.9)';
+    g.lineWidth = 1.6;
+    const toMap = (x, z) => [ (x/WORLDView + 0.5)*N, (z/WORLDView + 0.5)*N ];
+    g.beginPath();
+    let started = false;
+    for (const p of ROAD.pts){
+      if (!p.loop) continue;
+      const [mx, mz] = toMap(p.x, p.z);
+      if (!started){ g.moveTo(mx, mz); started = true; } else g.lineTo(mx, mz);
+    }
+    g.closePath(); g.stroke();
+    // 지선
+    g.beginPath(); started = false;
+    for (const p of ROAD.pts){
+      if (p.loop) continue;
+      const [mx, mz] = toMap(p.x, p.z);
+      if (!started){ g.moveTo(mx, mz); started = true; } else g.lineTo(mx, mz);
+    }
+    g.stroke();
+    // 연못
+    {
+      const [mx, mz] = toMap(POND.x, POND.z);
+      g.fillStyle = 'rgba(64,150,160,.95)';
+      g.beginPath(); g.arc(mx, mz, POND.r/WORLDView*N, 0, 6.2832); g.fill();
+    }
+    // 성 아이콘
+    {
+      const [mx, mz] = toMap(CC.x, CC.y);
+      g.fillStyle = '#e8e2d2';
+      g.fillRect(mx-3, mz-4, 6, 8);
+      g.beginPath(); g.moveTo(mx-4, mz-4); g.lineTo(mx, mz-8); g.lineTo(mx+4, mz-4); g.closePath(); g.fill();
+    }
+  }
+
+  const mapCtx = mapCv.getContext('2d');
+  function drawMinimap(heading){
+    const N = 168;
+    mapCtx.clearRect(0, 0, N, N);
+    mapCtx.save();
+    mapCtx.beginPath(); mapCtx.arc(N/2, N/2, N/2-1, 0, 6.2832); mapCtx.clip();
+    // 플레이어 방향이 위를 보도록 회전
+    mapCtx.translate(N/2, N/2);
+    mapCtx.rotate(-heading);
+    mapCtx.drawImage(mapBase, -N/2 - (rider.pos.x/760)*N, -N/2 - (rider.pos.z/760)*N);
+    mapCtx.restore();
+    // 플레이어 화살표 (중심, 항상 위)
+    mapCtx.save();
+    mapCtx.translate(N/2, N/2);
+    mapCtx.fillStyle = '#ff5a4e';
+    mapCtx.strokeStyle = '#fff';
+    mapCtx.lineWidth = 1.2;
+    mapCtx.beginPath();
+    mapCtx.moveTo(0, -7); mapCtx.lineTo(5, 6); mapCtx.lineTo(0, 3); mapCtx.lineTo(-5, 6);
+    mapCtx.closePath(); mapCtx.fill(); mapCtx.stroke();
+    mapCtx.restore();
+  }
+
+  /* ---- 일시정지 오버레이 ---- */
+  const pauseEl = el('div', 'ui-pause');
+  pauseEl.innerHTML = `<div class="box"><h2>일시정지</h2><p>Esc 또는 P 를 눌러 계속</p></div>`;
+
+  /* ---- 상태 ---- */
+  let visible = false, dist = 0, shownKmh = 0;
+  let paused = false;
+  window.__paused = () => paused;
+
+  function show(on){
+    if (on === visible) return;
+    visible = on;
+    for (const e of [logo, btns, speedBox, hint, mapBox]){
+      e.style.opacity = on ? '1' : '0';
+    }
+  }
+
+  bSound.addEventListener('click', e => {
+    e.stopPropagation();
+    AudioSys.start();
+    const on = AudioSys.toggle();
+    bSound.classList.toggle('off', !on);
+  });
+  bCam.addEventListener('click', e => { e.stopPropagation(); toggleCinema(); });
+  bPause.addEventListener('click', e => { e.stopPropagation(); setPaused(!paused); });
+
+  function setPaused(v){
+    paused = v;
+    pauseEl.style.display = v ? 'flex' : 'none';
+  }
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Escape' || e.code === 'KeyP') setPaused(!paused);
+    if (e.code === 'KeyV') toggleCinema();
+  });
+
+  // 시네마 카메라 토글 (p9의 camMode 사용)
+  function toggleCinema(){
+    if (typeof camMode !== 'undefined' && camMode === 'ride'){
+      camMode = 'cinema';
+    } else if (typeof camMode !== 'undefined'){
+      camMode = 'ride';
+    }
+  }
+  window.__toggleCinema = toggleCinema;
+
+  let acc = 0;
+  function update(dt){
+    const riding = (typeof camMode !== 'undefined') && camMode !== 'intro';
+    show(riding);
+    if (paused) return;
+    if (riding){
+      const kmh = Math.abs(rider.speed)*3.6;
+      shownKmh = lerp(shownKmh, kmh, 1 - Math.exp(-6*dt));
+      dist += Math.abs(rider.speed)*dt;
+      acc += dt;
+      if (acc > 0.1){
+        acc = 0;
+        kmhEl.textContent = Math.round(shownKmh);
+        distEl.textContent = (dist/1000).toFixed(2) + ' km';
+        // 게이지: 135° 시작, 270° sweeps (dasharray 141.3 = 3/4 원)
+        const frac = clamp(shownKmh/40, 0, 1);
+        gauge.setAttribute('stroke-dashoffset', String(141.3*(1-frac)));
+        gauge.setAttribute('stroke', frac > 0.75 ? '#ffcf6e' : '#7fd4a8');
+      }
+      drawMinimap(rider.heading);
+    }
+  }
+
+  return { update, show, bakeMinimap, setPaused, get paused(){ return paused; } };
+})();
+window.__UI = UI;

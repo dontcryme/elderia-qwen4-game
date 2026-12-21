@@ -5,7 +5,8 @@ const renderer = new THREE.WebGPURenderer({ antialias: true });
 await renderer.init();
 renderer.setPixelRatio(Q.pr);
 renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = !URLP.get('noshadow');   // ?noshadow=1 진단용
+renderer.shadowMap.enabled = !URLP.get('noshadow');
+renderer.info.autoReset = false;               // P4-0: 프레임별 수동 reset (p9)   // ?noshadow=1 진단용
 renderer.shadowMap.type = THREE.PCFShadowMap;   // r187에서 PCFSoft 제거됨
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.82;
@@ -123,9 +124,21 @@ sun.shadow.mapSize.set(Q.shadow, Q.shadow);
 sun.shadow.bias = -0.00025;
 sun.shadow.normalBias = 0.25;   // 저각도 섀도 acne 방지 + 접지 그림자 균형
 scene.add(sun, sun.target);
+// P4-6: 섀도 텍셀 스냅 — 라이트 스페이스(right/up) 기준으로 포커스를 스냅해 그림자 swim 방지
+const _sunRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), SUN_DIR).normalize();
+const _sunUp = new THREE.Vector3().crossVectors(SUN_DIR, _sunRight).normalize();
+const _sunTexel = (Q.shadowRange*2)/Q.shadow;
+const _sunF = new THREE.Vector3();
 function updateSunFocus(fx, fz){
-  sun.position.set(fx + SUN_DIR.x*430, SUN_DIR.y*430, fz + SUN_DIR.z*430);
-  sun.target.position.set(fx, 0, fz);
+  _sunF.set(fx, 0, fz);
+  const depth = _sunF.dot(SUN_DIR);
+  const sr = Math.round(_sunF.dot(_sunRight)/_sunTexel)*_sunTexel;
+  const su = Math.round(_sunF.dot(_sunUp)/_sunTexel)*_sunTexel;
+  const tx = _sunRight.x*sr + _sunUp.x*su + SUN_DIR.x*depth;
+  const ty = _sunRight.y*sr + _sunUp.y*su + SUN_DIR.y*depth;
+  const tz = _sunRight.z*sr + _sunUp.z*su + SUN_DIR.z*depth;
+  sun.target.position.set(tx, ty, tz);
+  sun.position.set(tx + SUN_DIR.x*430, ty + SUN_DIR.y*430, tz + SUN_DIR.z*430);
 }
 updateSunFocus(0, 0);
 

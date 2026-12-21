@@ -37,7 +37,9 @@ terrainGeo.deleteAttribute('uv');
 const terrainMat = new THREE.MeshStandardNodeMaterial();
 {
   const uvcRoad = worldToTex(positionWorld.x, positionWorld.z);
-  const roadM = texture(rTex, uvcRoad).r;
+  const roadTex = texture(rTex, uvcRoad);
+  const roadM = roadTex.r;
+  const trackM = roadTex.g;                                  // 바퀴 자국 (±0.45m 띠)
 
   // detal 노이즈 기반 범프 높이장
   const bumpH = p => mx_fractal_noise_float(p.mul(1.35), 3).mul(0.55)
@@ -71,9 +73,13 @@ const terrainMat = new THREE.MeshStandardNodeMaterial();
     const rockCol = LP(color(0x8A8378), color(0x675F53), wor);
     c = LP(c, rockCol.mul(float(0.9).add(n2.mul(0.2))), rM);
     c = LP(c, color(0xE9EDF0).mul(float(0.94).add(n1.mul(0.1))), sM);
-    // 도로: 다진 흙
+    // 도로: 다진 흙 + 바퀴 자국(어둡고 매끈) + 가장자리 풀섞임
     const roadCol = color(0x9A7B52).mul(float(0.95).add(mx_noise_float(pW.mul(vec3(1.6, 1.6, 2.4)), 0.09, 0)));
-    c = LP(c, roadCol, CL(roadM.mul(1.15), 0, 1).mul(float(0.94)));
+    const rut = CL(trackM.mul(1.25), 0, 1);
+    const rutted = roadCol.mul(float(1).sub(rut.mul(0.24))).mul(float(0.97).add(mx_noise_float(pW.mul(7.0), 0.05, 0)));
+    const edgeN = mx_noise_float(pW.mul(0.55), 0.30, 0);            // 경계 깨기
+    const rm = CL(roadM.add(edgeN.mul(0.30)).mul(1.12), 0, 1);
+    c = LP(c, rutted, rm.mul(float(0.95)));
     return c;
   })();
 
@@ -83,6 +89,7 @@ const terrainMat = new THREE.MeshStandardNodeMaterial();
     r = LP(r, F(0.62), S(2.2, 0.6, pW.y));          // 젖은 모래
     r = LP(r, F(0.55), sM);
     r = LP(r, F(0.72), CL(roadM.mul(1.15), 0, 1));  // 다진 도로
+    r = LP(r, F(0.52), CL(trackM.mul(1.25), 0, 1)); // 자국은 매끈 (자갈 압착)
     return r;
   })();
   terrainMat.metalnessNode = F(0);
