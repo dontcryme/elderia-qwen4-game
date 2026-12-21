@@ -23,8 +23,8 @@
    `?noshadow=1`, `?turbosim=N` (검증용 시뮬 배속), `?selftest=1`
 
 ## 미완 / 다음 할 일
-- [ ] **최종 selftest**: 커밋 `5d4f4b7` 기준 재실행 중이었던 — `/tmp/selftest_final.log` 확인
-      (물리 코드는 allPass 이후 미변경이라 통과 예상, 확인만)
+- [x] **최종 selftest**: 커밋 `5d4f4b7` 기준 통과 확인 (2026-12-22 00:03) — 좌조향 +1.136 / 우조향 -0.888 rad,
+      16.85 m 이동, 바퀴 51.5 rad, 카메라 5.19~5.92 m, 에러 0 (`/tmp/selftest_final.log`)
 - [ ] **사용자 PC 실기 검증**: Win Chrome `http://localhost:8321` — 실제 WebGPU_backend 확인
       (내 검증은 전부 SwiftShader WebGL2 폴백) + 사운드(바람/자갈/새) 청감 확인
 - [ ] 실사화 추가 라운드 (현재 VLM 평가 ~6/10):
