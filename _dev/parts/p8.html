@@ -2,7 +2,7 @@
  * 순서 (가이드 7절): pass(scene) → Bloom → 색보정(채도+10%, 따뜻하게) → 비네팅 → FXAA
  * renderOutput이 렌더러의 ACESFilmic 톤매핑 + 노출 + sRGB 변환을 담당한다.
  */
-import { renderOutput } from 'three/tsl';
+import { renderOutput, dot } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 

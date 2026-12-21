@@ -20,6 +20,17 @@ if (camParam !== null && camParam !== ''){
     camera.position.set(x, getHeight(x, z) + 1.65, z);
     camera.lookAt(CC.x, PLATEAU_H + 9, CC.y + 4);
     viewFocus.set(x, z);
+  } else if (ci === 4){
+    // 연못 클로즈업: 물/오리/갈대/수련 검증
+    camera.position.set(POND.x, POND_Y + 14, POND.z + 20);
+    camera.lookAt(POND.x, POND_Y, POND.z);
+    viewFocus.set(POND.x, POND.z);
+  } else if (ci === 3){
+    // 연못 조망: 지선 도로 위 → 연못 방향
+    const x = 20, z = -52;
+    camera.position.set(x, getHeight(x, z) + 2.2, z);
+    camera.lookAt(POND.x, POND_Y + 1, POND.z);
+    viewFocus.set(x, z);
   } else {
     const fr = mulberry32((SEED + 99991) >>> 0);
     let fx = 60, fz = 160;

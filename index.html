@@ -2711,7 +2711,7 @@ const Dragon = class {
     this.flapPhase = R(0, 1);
     this.glide = 0;
     this.eventT = -1;                 // >=0 이면 저공 이벤트 진행 중
-    this.nextEvent = R(8, 16);
+    this.nextEvent = R(5, 9);
     this.passTarget = new THREE.Vector3();
     this._build();
     scene.add(this.group);
@@ -2793,7 +2793,9 @@ const Dragon = class {
         xformGeo(horn, s*0.20, 0.42, 0.05, -0.9, 0, s*0.35);
         hg.push(horn);
       }
-      const headMesh = new THREE.Mesh(mergeGeometries(rNormSafe(hg), false), this.bodyMat);
+      const headGeo = mergeGeometries(rNormSafe(hg), false);
+      headGeo.setAttribute('aT', new THREE.Float32BufferAttribute(new Float32Array(headGeo.attributes.position.count), 1));
+      const headMesh = new THREE.Mesh(headGeo, this.bodyMat);
       headMesh.name = 'dragon_head';
       headMesh.castShadow = true;
       this.group.add(headMesh);
@@ -2809,6 +2811,7 @@ const Dragon = class {
       this.group.add(eyes);
     }
     // --- 날개 2개 (팔 뼈 tube + 날개막 CPU 업데이트) ---
+    const addAT0 = g => { g.setAttribute('aT', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count), 1)); return g; };
     this.wings = [];
     for (const side of [1, -1]){
       const wg = new THREE.Group();
@@ -2817,10 +2820,10 @@ const Dragon = class {
       this.group.add(wg);
       // 뼈: 위팔 + 아래팔 (기본 자세는 직선, 매 프레임 각도 갱신)
       const boneMat = this.bodyMat;
-      const humerus = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 2.3, 7), boneMat);
+      const humerus = new THREE.Mesh(addAT0(new THREE.CylinderGeometry(0.09, 0.06, 2.3, 7)), boneMat);
       humerus.name = 'dragon_humerus';
       humerus.castShadow = true;
-      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.035, 2.5, 7), boneMat);
+      const forearm = new THREE.Mesh(addAT0(new THREE.CylinderGeometry(0.06, 0.035, 2.5, 7)), boneMat);
       forearm.name = 'dragon_forearm';
       forearm.castShadow = true;
       wg.add(humerus, forearm);
@@ -3290,7 +3293,7 @@ window.__UI = UI;
  * 순서 (가이드 7절): pass(scene) → Bloom → 색보정(채도+10%, 따뜻하게) → 비네팅 → FXAA
  * renderOutput이 렌더러의 ACESFilmic 톤매핑 + 노출 + sRGB 변환을 담당한다.
  */
-import { renderOutput } from 'three/tsl';
+import { renderOutput, dot } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 
@@ -3462,6 +3465,17 @@ if (camParam !== null && camParam !== ''){
     const x = 9, z = -20;
     camera.position.set(x, getHeight(x, z) + 1.65, z);
     camera.lookAt(CC.x, PLATEAU_H + 9, CC.y + 4);
+    viewFocus.set(x, z);
+  } else if (ci === 4){
+    // 연못 클로즈업: 물/오리/갈대/수련 검증
+    camera.position.set(POND.x, POND_Y + 14, POND.z + 20);
+    camera.lookAt(POND.x, POND_Y, POND.z);
+    viewFocus.set(POND.x, POND.z);
+  } else if (ci === 3){
+    // 연못 조망: 지선 도로 위 → 연못 방향
+    const x = 20, z = -52;
+    camera.position.set(x, getHeight(x, z) + 2.2, z);
+    camera.lookAt(POND.x, POND_Y + 1, POND.z);
     viewFocus.set(x, z);
   } else {
     const fr = mulberry32((SEED + 99991) >>> 0);

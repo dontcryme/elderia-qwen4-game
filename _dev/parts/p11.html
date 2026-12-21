@@ -211,7 +211,7 @@ const Dragon = class {
     this.flapPhase = R(0, 1);
     this.glide = 0;
     this.eventT = -1;                 // >=0 이면 저공 이벤트 진행 중
-    this.nextEvent = R(8, 16);
+    this.nextEvent = R(5, 9);
     this.passTarget = new THREE.Vector3();
     this._build();
     scene.add(this.group);
@@ -293,7 +293,9 @@ const Dragon = class {
         xformGeo(horn, s*0.20, 0.42, 0.05, -0.9, 0, s*0.35);
         hg.push(horn);
       }
-      const headMesh = new THREE.Mesh(mergeGeometries(rNormSafe(hg), false), this.bodyMat);
+      const headGeo = mergeGeometries(rNormSafe(hg), false);
+      headGeo.setAttribute('aT', new THREE.Float32BufferAttribute(new Float32Array(headGeo.attributes.position.count), 1));
+      const headMesh = new THREE.Mesh(headGeo, this.bodyMat);
       headMesh.name = 'dragon_head';
       headMesh.castShadow = true;
       this.group.add(headMesh);
@@ -309,6 +311,7 @@ const Dragon = class {
       this.group.add(eyes);
     }
     // --- 날개 2개 (팔 뼈 tube + 날개막 CPU 업데이트) ---
+    const addAT0 = g => { g.setAttribute('aT', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count), 1)); return g; };
     this.wings = [];
     for (const side of [1, -1]){
       const wg = new THREE.Group();
@@ -317,10 +320,10 @@ const Dragon = class {
       this.group.add(wg);
       // 뼈: 위팔 + 아래팔 (기본 자세는 직선, 매 프레임 각도 갱신)
       const boneMat = this.bodyMat;
-      const humerus = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 2.3, 7), boneMat);
+      const humerus = new THREE.Mesh(addAT0(new THREE.CylinderGeometry(0.09, 0.06, 2.3, 7)), boneMat);
       humerus.name = 'dragon_humerus';
       humerus.castShadow = true;
-      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.035, 2.5, 7), boneMat);
+      const forearm = new THREE.Mesh(addAT0(new THREE.CylinderGeometry(0.06, 0.035, 2.5, 7)), boneMat);
       forearm.name = 'dragon_forearm';
       forearm.castShadow = true;
       wg.add(humerus, forearm);

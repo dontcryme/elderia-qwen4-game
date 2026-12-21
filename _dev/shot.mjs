@@ -39,12 +39,12 @@ for (const cam of cams) {
       tris: window.__TRIS ?? null,
       errors: (window.__ERRORS || []).slice(0, 6),
     }));
-    const f = `_dev/shots/${outPrefix}_cam${cam.trim()}.png`;
+    const f = `shots/${outPrefix}_cam${cam.trim()}.png`;
     await page.screenshot({ path: f });
     console.log(JSON.stringify({ cam: cam.trim(), file: f, ...info }));
   } catch (e) {
     issues.push(`[nav/cam=${cam}] ${String(e.message).slice(0, 200)}`);
-    try { await page.screenshot({ path: `_dev/shots/${outPrefix}_cam${cam.trim()}_FAIL.png` }); } catch {}
+    try { await page.screenshot({ path: `shots/${outPrefix}_cam${cam.trim()}_FAIL.png` }); } catch {}
   }
 }
 console.log('ISSUES(' + issues.length + '):');
