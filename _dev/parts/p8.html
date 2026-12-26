@@ -1,9 +1,10 @@
-/* ================= 10. POST PROCESSING (P4-6) =================
- * 순서 (가이드 7절): pass(scene) → Bloom → 색보정(채도+10%, 따뜻하게) → 비네팅 → FXAA
- * renderOutput이 렌더러의 ACESFilmic 톤매핑 + 노출 + sRGB 변환을 담당한다.
+/* ================= 10. POST PROCESSING (P4-6 / STEP 3) =================
+ * STEP 3(가이드 5장): 채도·워밍·비네팅·블룸 색보정 제거 — 규칙 5(후처리로 화면 개선 금지).
+ * 남는 것: pass(scene) → renderOutput(ACESFilmic+노출+sRGB) → FXAA.
+ * 캡처(__shot)는 파이프라인을 우회하고 직접 렌더하므로 captures에는 영향 없음 —
+ * 이 변경은 사용자 실기(게임플레이 렌더)의 화질 규칙 정리다.
  */
-import { renderOutput, dot } from 'three/tsl';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { renderOutput } from 'three/tsl';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 
 let renderPipeline = null;
@@ -12,25 +13,10 @@ if (Q.post){
     renderPipeline = new THREE.RenderPipeline(renderer);
     const scenePass = pass(scene, camera);
     const sceneColor = scenePass.getTextureNode();
-    const bloomPass = bloom(sceneColor);
-    bloomPass.threshold.value = 10.0;
-    bloomPass.strength.value = 0.15;
-    bloomPass.radius.value = 0.35;
-
-    // 색보정 (선형 공간): 채도 +10% + 약간 따뜻하게
-    const col = sceneColor.add(bloomPass);
-    const luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    let graded = col.add(col.sub(luma).mul(0.10));
-    graded = graded.mul(vec3(1.03, 1.0, 0.97));
-    // 비네팅 (약하게): 코너 ~0.83
-    const dUV = uv().sub(0.5);
-    const vig = float(1).sub(dUV.lengthSq().mul(0.35)).min(1).max(0);
-    graded = graded.mul(vig);
-
     renderPipeline.outputColorTransform = false;      // renderOutput이 톤매핑+색공간 처리
-    const outPass = renderOutput(graded);
+    const outPass = renderOutput(sceneColor);
     renderPipeline.outputNode = fxaa(outPass);
-    console.log('[ELDERIA] post: bloom + grade + vignette + fxaa ON');
+    console.log('[ELDERIA] post: fxaa only (grade/bloom/vignette removed — STEP 3)');
   } catch (e){
     renderPipeline = null;
     console.warn('[ELDERIA] post-processing failed → direct render:', e && e.message);

@@ -200,3 +200,33 @@ spike(5/5) · grid(2/2) · noise(2/2) · read(2/2) · neon(2/2) · hands(1/1) ·
 
 - Strata=에이전트 추론 공용 → judge 실행 중 에이전트 지연 가능. 필요시 사용자 승인 후 별도 VLM 서버(:8080 llama-server+mmproj) 이관.
 - DROP 5문제는 위 Protocol로 대체 검증 — STEP 3~9 완료 조건에서 VLM FAIL이 나오면 반드시 크롭 재확인 후 판단(가이드: "VLM이 틀릴 수 있다").
+
+## STEP 3. 망가진 것 제거 (2026-12-27 완료)
+
+### 변경
+
+1. **빨간 삼각형(spike) — 조치 불필요로 확인**: 리본 코드는 게임에 존재하지 않음(STEP 0 grep 결론). 빨간 삼각형의 정체는 cape Verlet 발산이며 STEP 0에서 수정됨(p6 Verlet swap + 5핀 드레이프 + 풍속 상한). 본 STEP에서 재검증: VLM spike=no 100%(back·hero), 수치 리본 검사 PASS. `ribbon.js` 이식(모자 리본)은 가이드 통합 순서대로 STEP 5/6(라이더·자전거 교체)에서 첨부 — 리본이 빨간 삼각형의 원인이라는 STEP 3 전제 자체와 함께 불성립.
+2. **`p8.html` 후처리**: 채도 +10%·워밍 그레이딩·비네팅·블룸(0.15) 전부 제거 → **FXAA만 유지**. 미사용 import(bloom, dot) 제거(타 part 무사용 grep 확인). 캡처는 후처리를 우회하므로(__shot 직접 렌더) 이 변경은 실기 게임플레이 렌더의 규칙 5 정리다.
+3. **`p3.html` 지형**: 절차적 노이즈 전량 제거 — zone 노이즈(n1/n2/n3/wor), 도로 마이크로 노이즈, 경계 깨기(edgeN), 범프 높이장+normalNode(4회 fractal 샘플) 삭제 → 높이/경사 기반 **평탄 색면**(모래/잔디/바위/눈 단색 + 수선 경사) + 도로 마스크·바퀴 자국(구조 디테일) 유지. 죽은 코드 wetM 제거. roughnessNode는 순수 마스크라 유지.
+
+### 검증 (완료 조건)
+
+- **selftest 90프레임(q=low): allPass** — 물리·조작 회귀 없음(steerL/R·moved·wheelSpin·camDist 전부 true)
+- capture 수치 검사 5/6 PASS — turn lean 0.186<0.2 FAIL은 STEP 1 기준선에 기록된 예상 실패(STEP 6 stepBike 대상)
+- metrics **dark PASS**: back 0.004 / hero 0.000 / turn 0.001 (목표 ≤0.03)
+- VLM check(captures/latest): **spike no(100%) PASS · noise no(100%) PASS** — 노이즈 제거 효과 확인. 부수 효과: hero/flat no→yes 반전, back/read yes, back/neon no.
+- `captures/step3` = STEP 4용 before 기준선으로 저장(gitignore — 로컬)
+
+### 남은 FAIL (후속 STEP 범위 — STEP 3 완료 조건 아님)
+
+- outline no(STEP 4 잉크 파이프라인) · grid yes 67%(STEP 7.4 성 재구축) · satMean 0.129/detail 0.045/colors90 33(STEP 4/7 스타일 지표)
+- pedal_sheet order no/contact yes: VLM 판정이 자기 evidence와 모순(칸별 접지는 확인됨, footPedal 전 위상 일정) — STEP 2 DROP Protocol대로 수치+크롭 우선. STEP 5/6에서 재검증.
+
+### 변경 파일
+
+- `_dev/parts/p3.html`(지형 노이즈 제거), `_dev/parts/p8.html`(그레이딩 제거), `index.html`(재빌드 170,705B — 문법 검사 OK), NOTES.md
+
+### 남은 문제
+
+- detail 0.045 > 0.038(전 0.054에서 개선) — 잔디 에지·성 블록 등 구조 에지. STEP 4 스타일 교체 후 재측정.
+- turn lean FAIL(0.186) 유지 — STEP 6에서 처리(기준선과 동일).
