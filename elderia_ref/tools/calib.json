@@ -1,8 +1,10 @@
 [
  {"img":"../captures/ref/back.png","set":"back","truth":{"spike":"no","grid":"no","grass":"no","noise":"no","read":"yes","neon":"no"}},
  {"img":"../captures/ref/hero.png","set":"hero","truth":{"face":"yes","limbs":"no","hands":"yes","spike":"no","outline":"yes","flat":"yes"}},
+ {"img":"../captures/ref/face.png","set":"hero","truth":{"face":"yes"}},
  {"img":"../captures/ref/pedal_sheet.png","set":"pedal_sheet","truth":{"order":"yes","contact":"no","knee":"no"}},
  {"img":"../captures/ref/turn.png","set":"turn","truth":{"lean":"yes","float":"no"}},
- {"img":"../captures/before/back.png","set":"back","truth":{"spike":"yes","grid":"yes","noise":"yes"}},
- {"img":"../captures/before/hero.png","set":"hero","truth":{"spike":"yes","face":"no","outline":"no"}}
+ {"img":"../captures/before4/back.png","set":"back","truth":{"spike":"no","grid":"yes","grass":"yes","noise":"yes","read":"yes","neon":"no"}},
+ {"img":"../captures/before4/hero.png","set":"hero","truth":{"face":"yes","limbs":"no","spike":"no","outline":"no","flat":"no"}},
+ {"img":"../../shot/r2.png","set":"back","truth":{"spike":"yes"}}
 ]

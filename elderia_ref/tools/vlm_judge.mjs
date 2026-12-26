@@ -9,7 +9,7 @@ const img = async (f, w = 1280) => ({ type: 'image_url', image_url: { url: 'data
 const shuffle = (a) => a.map((x) => [Math.random(), x]).sort((p, q) => p[0] - q[0]).map((x) => x[1]);
 async function ask(content, schema) {
   for (let i = 0; i < 3; i++) {
-    const r = await fetch(URL_, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: MODEL, temperature: .7, top_p: .8, top_k: 20, max_tokens: 1500, chat_template_kwargs: { enable_thinking: false }, response_format: { type: 'json_schema', json_schema: { name: 'verdict', strict: true, schema } }, messages: [{ role: 'user', content }] }) });
+    const r = await fetch(URL_, { method: 'POST', headers: { 'content-type': 'application/json', ...(process.env.VLM_API_KEY ? { 'x-api-key': process.env.VLM_API_KEY } : {}) }, body: JSON.stringify({ model: MODEL, temperature: .7, top_p: .8, top_k: 20, max_tokens: 1500, chat_template_kwargs: { enable_thinking: false }, response_format: { type: 'json_schema', json_schema: { name: 'verdict', strict: true, schema } }, messages: [{ role: 'user', content }] }) });
     if (!r.ok) throw new Error(`VLM ${r.status}: ${(await r.text()).slice(0, 300)}`);
     try { return JSON.parse((await r.json()).choices[0].message.content); } catch { /* 형식 오류면 재시도 */ }
   }

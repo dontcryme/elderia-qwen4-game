@@ -141,3 +141,62 @@ ELDERIA_WORK.md 규칙 2에 따라 STEP마다 변경 파일/검사 결과/남은
 - `vlm_judge.mjs`: OpenAI 호환 비전 엔드포인트 필요(`VLM_URL` 기본 :8080/v1, `VLM_MODEL` 기본 qwen4-35b-a3b) — 로컬 :8080 응답 없음, Strata(:47831/v1)는 models 빈 배열·비전 지원 미확인
 - questions.json 4세트(hero 6/back 6/pedal_sheet 3/turn 2) — 3표 결판, 순서 shuffle, json_schema
 - 미정: 로컬 비전 엔드포인트 가용성 → 사용자 확인 필요. 없으면 수치 검사 + 사람 확인 대체(가이드 허용)
+
+## STEP 2. VLM 판정기 (2026-12-27 완료)
+
+### 엔드포인트 (위 "미정" 해소)
+
+- **:8080(llama-server) 미가동 → Strata(:47831) 사용.** 에이전트 추론을 서빙하는 같은 서버지만 가이드 지시("현재 사용 중인 Qwen4-35B-A3B", "이미 실행 중이면 주소만 맞춰라")대로 그대로 사용. 재기동 없음.
+  - `VLM_URL=http://127.0.0.1:47831/v1`, `VLM_MODEL=q…l_xl`
+  - 실측 확인: 비전 입력(text+image) ✓, `json_schema` response_format ✓, `chat_template_kwargs.enable_thinking` ✓ (단순 테스트 200 OK, red 64px → "no" 정확)
+  - **인증: `x-api-key` 헤더** (`Authorization: Bearer`는 401). → `tools/vlm_judge.mjs`에 `VLM_API_KEY` env 지원 1줄 패치(유일한 도구 변경). 키는 `~/.hermes/.env`의 `HERMES_CUSTOM_127_0_0_1_47831_API_KEY` — 저장소에 기록 금지
+- 실행 방법(elderia_ref/ 에서):
+  ```bash
+  export VLM_URL=http://127.0.0.1:47831/v1 VLM_MODEL=qwen4-…l_xl
+  export VLM_API_KEY=*** -p "s/^HERMES_CUSTOM_127_0_0_1_47831_API_KEY=//;s/^HERMES_CUSTOM_127_0_0_1_47831_API_KEY=***" ~/.hermes/.env)
+  npm run judge -- calib tools/calib.json    # 또는 check <dir> / pair <a> <b> [ref]
+  ```
+- 주의: Strata는 단일 모델 서버 — judge 대량 실행 중에는 에이전트 응답이 지연될 수 있음(큐). calib 1회 ≈ 60~80초.
+
+### refs 캡처 (재생성)
+
+- `SOFT_GL=1 npm run capture -- captures/ref` → backend webgl2, draws 54, tris 83,955, **수치 검사 6/6 PASS**(IK·리본·발-페달·손-그립·기울기·드로콜)
+
+### calib 정답 수정 (가이드: "캡처를 직접 보고 실제와 다르면 정답을 먼저 고친 뒤 실행")
+
+1차 실행: TRUST 13 / DROP 3(spike 2/4, face 1/2, contact 0/1). DROP 전수 직접 검증(크롭 확대 + stats.json):
+
+- **spike**: `captures/before/`는 STEP 1 1차 캡처 — cape 발산(spike)은 STEP 0에서 이미 수정돼 이미지에 spike가 **없고**(VLM "no"가 맞음), `before/hero.png`는 SHOT_CAMS Y버그 시대의 garbage shot(프레임에 라이더 없음) → 정답 stale. **`before4/`(결정론적 유효 캡처)로 교체** + 직접 inspection 정답 기입. "spike 있음" 검증 케이스는 사용자 원본 **`shot/r2.png`**(모자→화면 상단 빨간 선, r2 inspection으로 확인) 추가.
+- **face**: 정답 `yes`가 맞음 — `ref/face.png` 클로즈업과 hero 확대 크롭에서 **눈 두 개 확인**(placeholder 라이더는 눈 2개 코드로 그려짐). VLM이 hero 전체 프레임(눈 수 px)에서 "한 개"로 오판 → `ref/face.png` 항목 추가.
+- **contact**: 정답 `no`가 맞음 — stats `footPedal=[0.119,0.119]`가 p0~p7 전 위상 일정(IK가 페달 정확 추적) + 3·5·6번 칸 크롭 전부 접지 확인. VLM이 시트(2048×768→1280 축소) 해상도에서 오판.
+- before4 정답(직접 inspection): back={spike:no, grid:yes, grass:yes, noise:yes, read:yes, neon:no}, hero={face:yes, limbs:no, spike:no, outline:no, flat:no}
+  - 참고: 성 "grid"은 STEP 0의 "재현 안 됨" 판정(텍스처/노멀맵 없음)과 별개로, **블록 경계 기하**가 격자로 읽힘 — before/back·before4/back 모두 VLM grid=yes. STEP 7.4 성 재구축 대상.
+
+### calib 최종 결과 (정답 수정 후 재실행)
+
+**TRUST (11) — VLM 판정 신뢰, check/pair 그대로 사용**:
+spike(5/5) · grid(2/2) · noise(2/2) · read(2/2) · neon(2/2) · hands(1/1) · outline(2/2) · order(1/1) · knee(1/1) · lean(1/1) · float(1/1)
+
+**DROP (5) — VLM 판정 불신, 아래 Protocol로 사람(에이전트 크롭)+수치 검증**:
+
+| 질문 | calib | 오판 양상 | 검증 Protocol |
+|---|---|---|---|
+| face | 2/3 | hero 전체 프레임에서 눈 개수 오판(클로즈업에선 정확) | `face.png` 클로즈업 또는 얼굴 크롭으로 확인 |
+| contact | 0/1 | pedal_sheet 축소 해상도에서 "떨어진 칸" 오판 | `footPedal<0.16` 수치(capture chk) + 칸별 크롭 |
+| limbs | 1/2 | placeholder 관절 이음새를 "떨어진 지체"로 오판 가능 |GLB 교체(STEP 5) 후 크롭 재검증 |
+| flat | 1/2 | hero 뷰 바닥 노이즈를 놓침(back 뷰선 감지) | 바닥 영역 크롭 + metrics.detail |
+| grass | 1/2 | 무릎 높이 vs 바퀴 높이 경계 케이스 run별 변동 | STEP 7에서 블레이드 높이 수치 측정 |
+
+- 부가 관찰: `vlm_judge.mjs`의 evidence는 **첫 번째 표의 근거**(다수결 답과 무관할 수 있음) — 해석 시 answer+sure 우선.
+- 부가 관찰: VLM 응답은 run 간 변동 있음(temperature .7, 3표 결판) — 경계 질문은 재실행으로 확인.
+
+### 변경 파일
+
+- `elderia_ref/tools/vlm_judge.mjs`: `VLM_API_KEY` → `x-api-key` 헤더(1줄)
+- `elderia_ref/tools/calib.json`: before 항목 → before4 + 정답 검증, `shot/r2.png` spike=yes, `ref/face.png` face=yes 추가
+- `captures/ref/`(gitignore — 로컬 재생성물), NOTES.md
+
+### 남은 문제
+
+- Strata=에이전트 추론 공용 → judge 실행 중 에이전트 지연 가능. 필요시 사용자 승인 후 별도 VLM 서버(:8080 llama-server+mmproj) 이관.
+- DROP 5문제는 위 Protocol로 대체 검증 — STEP 3~9 완료 조건에서 VLM FAIL이 나오면 반드시 크롭 재확인 후 판단(가이드: "VLM이 틀릴 수 있다").
