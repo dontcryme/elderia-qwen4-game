@@ -1,0 +1,9 @@
+[
+ {"img":"bad_castle.png","set":"back","truth":{"spike":"yes","grid":"yes","noise":"yes"}},
+ {"img":"bad_forest.png","set":"back","truth":{"spike":"yes","grass":"yes","noise":"yes","neon":"yes"}},
+ {"img":"bad_forest.png","set":"hero","truth":{"spike":"yes","face":"no","outline":"no"}},
+ {"img":"good_back.png","set":"back","truth":{"spike":"no","grid":"no","grass":"no","noise":"no","read":"yes","neon":"no"}},
+ {"img":"good_hero.png","set":"hero","truth":{"face":"yes","limbs":"no","hands":"yes","spike":"no","outline":"yes","flat":"yes"}},
+ {"img":"good_pedal_sheet.png","set":"pedal_sheet","truth":{"order":"yes","contact":"no","knee":"no"}},
+ {"img":"good_turn.png","set":"turn","truth":{"lean":"yes","float":"no"}}
+]

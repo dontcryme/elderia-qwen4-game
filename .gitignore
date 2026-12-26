@@ -1,2 +1,9 @@
 _dev/node_modules/
 _dev/shots/
+# 가이드 작업(ELDERIA_WORK.md) 관련 — 대용량/저작권/재생성 산출물은 커밋 제외
+*.zip
+elderia_ref/node_modules/
+elderia_ref/assets/raw/
+captures/
+# abeto 저작물(학습 전용) — 절대 커밋 금지
+_dev/assets/messenger-study/

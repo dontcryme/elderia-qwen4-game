@@ -1,0 +1,24 @@
+{
+ "bones": {
+  "hips": "mixamorigHips",
+  "spine": "mixamorigSpine",
+  "neck": "mixamorigNeck",
+  "head": "mixamorigHead",
+  "thighL": "mixamorigLeftUpLeg",
+  "shinL": "mixamorigLeftLeg",
+  "footL": "mixamorigLeftFoot",
+  "thighR": "mixamorigRightUpLeg",
+  "shinR": "mixamorigRightLeg",
+  "footR": "mixamorigRightFoot",
+  "upperArmL": "mixamorigLeftArm",
+  "foreArmL": "mixamorigLeftForeArm",
+  "handL": "mixamorigLeftHand",
+  "upperArmR": "mixamorigRightArm",
+  "foreArmR": "mixamorigRightForeArm",
+  "handR": "mixamorigRightHand"
+ },
+ "colors": {
+  "Beta_Joints_MAT": "dark",
+  "asdf1:Beta_HighLimbsGeoSG2": "shirt"
+ }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "elderia-reference",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/serve.mjs",
+    "capture": "node tools/capture.mjs",
+    "metrics": "node tools/metrics.mjs",
+    "judge": "node tools/vlm_judge.mjs",
+    "test": "node tools/test_ik.mjs"
+  },
+  "dependencies": { "three": "0.188.0" },
+  "devDependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "playwright": "1.66.1",
+    "sharp": "0.35.6"
+  }
+}

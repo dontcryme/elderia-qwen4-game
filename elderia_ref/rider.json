@@ -1,0 +1,8 @@
+{
+  "height": 1.66, "hat": true, "ankle": 0.075,
+  "parts": [
+    { "url": "/assets/outfit.glb", "allow": ["bag", "shoe", "dark", "skin"], "recolor": { "bag": "shirt", "shoe": "red", "dark": "pants" } },
+    { "url": "/assets/base.glb", "keep": "head", "colors": { "MI_Superhero_Female": "skin", "MI_Hair_2": "hair" }, "allow": ["cloud", "dark"], "smooth": 0 },
+    { "url": "/assets/hair.glb", "colors": { "MI_Hair_2": "hair" } }
+  ]
+}

@@ -81,6 +81,7 @@ function renderFrame(){
   updateWind(dt);
   uWindStr.value = wind.strength;
   uWindDir.value.copy(wind.dir);
+  if (window.__gltfTick) window.__gltfTick(dt);   // p13 GLTF 애니메이션 믹서
 
   if (camMode === 'ride'){
     updateRider(dt);
@@ -180,6 +181,15 @@ window.__DBG = {
       camDist: +camera.position.distanceTo(rider.pos).toFixed(2),
       frameMeshes: (() => { let n = 0; bikeRoot.traverse(o => { if (o.isMesh) n++; }); return n; })(),
     };
+  },
+  get keys(){ return keys; },
+  // 지형 프로브: 현재 위치/방향의 높이·경사·전방 높이 (이동 차단 원인 진단용)
+  terrain: (x, z, h) => {
+    const fx = Math.sin(h), fz = Math.cos(h);
+    const g = (getHeight(x+fx*0.6, z+fz*0.6) - getHeight(x-fx*0.6, z-fz*0.6)) / 1.2;
+    return { h: +getHeight(x, z).toFixed(2), grade: +g.toFixed(3),
+             ahead2m: +getHeight(x+fx*2, z+fz*2).toFixed(2),
+             ahead5m: +getHeight(x+fx*5, z+fz*5).toFixed(2) };
   },
 };
 

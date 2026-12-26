@@ -1,0 +1,75 @@
+/* ============ p13: CC0 GLB 에셋 레이어 (3dvalley 카탈로그, 전부 CC0) ============
+   messenger.abeto.co 검토 산출물: 실측 미터·바닥 정렬 GLB 로드 파이프라인.
+   GLTFLoader의 MeshStandardMaterial은 WebGPURenderer가 노드 머티리얼로 자동 변환.
+   리그드 모델(fox/deer/rabbit/chicken/horse)은 AnimationMixer로 idle 재생.
+   소스: 3dvalley.com 카탈로그 (m2m/gk/cdm/kn/ph/kk) — 전부 CC0(퍼블릭 도메인), 상업적 사용·재배포 자유. */
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const gltfLoader = new GLTFLoader();
+const gltfMixers = [];
+const GLTF_BASE = '_dev/assets/cc0/';
+
+/* 배치표: spawn(1.4,-26.5)→성(CC 0,-70) 도로 회랑 양옆 + 연못(52,-88 r30) 준 landmark.
+   y = getHeight(x,z) (+yOff 비행/estand). clip: AnimationClip 인덱스(-1=정적).
+   크기는 로드 후 __DBG.gltf() 감사로 확인해 조정. */
+const GLTF_PLACEMENTS = [
+  { file:'fox.glb',           x:  4.5, z: -30.0, rotY:  2.2, clip:-1 },   // clip0 본 발산(1e82) 의심 — 무애니 테스트
+  { file:'bunny.glb',         x: -3.5, z: -33.0, rotY: -0.8, clip: 0, scale: 0.25 },   // cube-pets 1.83m → 0.46m
+  { file:'chicken.glb',       x: -5.0, z: -27.5, rotY:  1.0, clip: 0, scale: 0.036 },  // kelgar ~25x
+  { file:'deer.glb',          x:  6.5, z: -42.0, rotY: -2.4, clip: 0, scale: 0.19 },   // kelgar ~5x
+  { file:'reindeer.glb',      x:  5.5, z: -48.0, rotY:  0.6, clip:-1 },                 // horse.glb 대체 (NaN baked)
+  { file:'owl.glb',           x: -3.6, z: -43.5, rotY:  1.8, clip:-1 },
+  { file:'bird.glb',          x:  8.0, z: -25.0, rotY: -1.2, clip: 0, yOff: 5.0 },
+  { file:'seagull.glb',       x: -9.0, z: -30.0, rotY:  2.6, clip: 0, yOff: 7.0 },
+  { file:'pine_tree.glb',     x: -8.0, z: -30.0, rotY:  0.3, clip:-1 },
+  { file:'pine_tree.glb',     x:  7.5, z: -50.0, rotY:  2.1, clip:-1 },
+  { file:'tree_large.glb',    x:-10.5, z: -45.0, rotY:  1.4, clip:-1, scale: 6.0 },    // 0.77m 새싹 → 4.6m
+  { file:'flowers.glb',       x:  2.8, z: -28.0, rotY:  0.0, clip:-1 },
+  { file:'flowers.glb',       x: -2.5, z: -40.0, rotY:  1.1, clip:-1 },
+  { file:'fantasy_cart.glb',  x: -4.5, z: -44.0, rotY:  1.2, clip:-1 },
+  { file:'dragon.glb',        x: 38.0, z: -58.0, rotY: -0.9, clip:-1 },  // 연못 준 landmark (날개폭 ~10m)
+];
+
+const gltfAudit = [];
+let gltfLoaded = 0, gltfFailed = 0;
+for (const pl of GLTF_PLACEMENTS){
+  gltfLoader.load(GLTF_BASE + pl.file, (gltf) => {
+    const obj = gltf.scene;
+    obj.name = 'gltf_' + pl.file.replace(/\.glb$/, '');
+    obj.position.set(pl.x, getHeight(pl.x, pl.z) + (pl.yOff || 0), pl.z);
+    obj.rotation.y = pl.rotY || 0;
+    if (pl.scale) obj.scale.setScalar(pl.scale);
+    let meshes = 0, skinned = 0;
+    obj.traverse(o => {
+      if (o.isMesh){
+        meshes++;
+        o.castShadow = true; o.receiveShadow = true;
+        if (o.isSkinnedMesh){ skinned++; o.frustumCulled = false; }  // rest-pose 컬링 pops 방지
+      }
+    });
+    scene.add(obj);
+    gltfLoaded++;
+    const box = new THREE.Box3().setFromObject(obj);
+    const size = box.getSize(new THREE.Vector3());
+    gltfAudit.push({ file: pl.file, meshes, skinned, anims: gltf.animations.length,
+                     clipNames: gltf.animations.map(a => a.name).slice(0, 8),
+                     size: [+size.x.toFixed(2), +size.y.toFixed(2), +size.z.toFixed(2)],
+                     pos: [+obj.position.x.toFixed(1), +obj.position.y.toFixed(1), +obj.position.z.toFixed(1)] });
+    console.log('[GLTF]', pl.file, '| meshes', meshes, 'skinned', skinned, 'anims', gltf.animations.length,
+                '| size', size.x.toFixed(2), size.y.toFixed(2), size.z.toFixed(2));
+    if (pl.clip >= 0 && gltf.animations.length){
+      const mixer = new THREE.AnimationMixer(obj);
+      mixer.clipAction(gltf.animations[Math.min(pl.clip, gltf.animations.length - 1)]).play();
+      gltfMixers.push(mixer);
+    }
+  }, undefined, (err) => {
+    gltfFailed++;
+    console.warn('[GLTF] load failed:', pl.file, err && err.message);
+    gltfAudit.push({ file: pl.file, error: String((err && err.message) || err) });
+  });
+}
+
+/* p9 renderFrame 훅 — 모든 카메라 모드에서 애니메이션 혼합 */
+window.__gltfTick = (dt) => { for (const m of gltfMixers) m.update(dt); };
+/* NOTE: p9가 window.__DBG를 통째로 재할당하므로(p9:164) 별도 네임스페이스 사용 */
+window.__GLTF = { audit: gltfAudit, get loaded(){ return gltfLoaded; }, get failed(){ return gltfFailed; }, total: GLTF_PLACEMENTS.length };
