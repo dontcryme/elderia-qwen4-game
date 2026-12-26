@@ -3,6 +3,23 @@ const clock = new THREE.Clock();
 const viewFocus = new THREE.Vector2(0, 0);
 let camMode = 'intro';
 if (URLP.get('selftest') === '1') camMode = 'ride';   // 자기 검증은 즉시 라이더 모드                 // 'intro' | 'ride' | 'test'
+// STEP 1 (ELDERIA_WORK.md §5): ?test=1 캡처 모드 — DOM UI 전부 숨김(스크린샷은 캔버스만)
+const TEST_MODE = URLP.get('test') === '1';
+if (TEST_MODE){
+  for (const _id of ['title', 'hint', 'hud', 'loading', 'bar', 'step']){
+    const _el = document.getElementById(_id);
+    if (_el) _el.style.display = 'none';
+  }
+  // TSL 내장 time 동결: 물 파도/폼/roughness(p3:116-144)와 잔디 sway(p4:66)가 `time`으로 스크롤 —
+  // time uniform은 onRenderUpdate로 매 렌더 frame.time을 주입(Timer.js:10) → nodeFrame.update를
+  // 오버라이드해 원본 호출 후 time을 0으로 리셋. frameId는 계속 증가 유지(renderLists 컬링 캐시가
+  // frameId 기준 — 동결하면 후속 shot 컬링이 낡아짐). 실측: time 미동결 시 shot 간 픽셀 10%대 차이.
+  const _nf = renderer._nodes && renderer._nodes.nodeFrame;
+  if (_nf){
+    const _origUpdate = _nf.update.bind(_nf);
+    _nf.update = (dt) => { _origUpdate(dt); _nf.time = 0; };
+  }
+}
 let introT = R(0, 200);
 let readyFrames = 0;
 
@@ -78,10 +95,10 @@ function renderFrame(){
     renderer.info.reset();
     return;
   }
-  updateWind(dt);
+  if (!TEST_MODE) updateWind(dt);                  // TEST: 바람 동결 — 실행 간 결정론
   uWindStr.value = wind.strength;
   uWindDir.value.copy(wind.dir);
-  if (window.__gltfTick) window.__gltfTick(dt);   // p13 GLTF 애니메이션 믹서
+  if (!TEST_MODE && window.__gltfTick) window.__gltfTick(dt);   // p13 GLTF 애니메이션 믹서 (TEST: 동결)
 
   if (camMode === 'ride'){
     updateRider(dt);
@@ -111,20 +128,26 @@ function renderFrame(){
     viewFocus.set(camera.position.x*0.15, camera.position.z*0.15);
     uBikeOn.value = 0;
   }
-  updateSunFocus(viewFocus.x, viewFocus.y);
-  grassUpdate(viewFocus.x, viewFocus.y);
-  grassProcessPending(4200);
-  updateDucks(dt);
-  updatePteranodons(dt);
-  swimDucks.update(dt);
-  dragonMain.update(dt, camMode === 'ride' ? rider.pos : camera.position);
-  dragonFar.update(dt, null);
-  butterflies.update(dt);
+  // TEST_MODE 결정론 동결: 프레임 타이밍 의존 업데이트 전부 정지 — 인트로 프레임 수(스위프트
+  // 셰이더 타이머)가 실행마다 달라 shot 시점 상태(태양/잔디 rng 스트림/동물 위치)가 뜨는
+  // 문제 수정 (capture_diff 원인 추적). __shot은 여기서 동결된 상태를 라이더 위치로 settle 한다.
+  if (!TEST_MODE){
+    updateSunFocus(viewFocus.x, viewFocus.y);
+    grassUpdate(viewFocus.x, viewFocus.y);
+    grassProcessPending(4200);
+    updateDucks(dt);
+    updatePteranodons(dt);
+    swimDucks.update(dt);
+    dragonMain.update(dt, camMode === 'ride' ? rider.pos : camera.position);
+    dragonFar.update(dt, null);
+    butterflies.update(dt);
+  }
   updateHUD(dt, camMode === 'ride' ? ` · ${Math.round(Math.abs(rider.speed)*3.6)} km/h` : '');
   if (window.__UI) window.__UI.update(dt);
 
   if (renderPipeline) renderPipeline.render();
   else renderer.render(scene, camera);
+  if (window.__capeKillOnce) window.__capeKillOnce();   // 폴백 케이프: 첫 렌더 후 제거 (init 시점 제거는 무효 — 관측)
   renderer.info.reset();                       // P4-0: WebGPU는 프레임별 수동 reset
 
   if (readyFrames < 5){
@@ -135,6 +158,21 @@ function renderFrame(){
       if (camMode === 'intro') titleEl.classList.remove('fade');
       if (window.__UI) window.__UI.bakeMinimap();
       console.log('[ELDERIA] __READY');
+    }
+  }
+  // __ready(소문자, capture.mjs 준수): 4프레임 렌더 + GLTF 전부 로드 완료 — 동물 로드 타이밍에
+  // 따른 실행 간 비결정론 제거 (ELDERIA_WORK.md §5 STEP 1)
+  if (!window.__ready && readyFrames >= 4 &&
+      (!window.__GLTF || window.__GLTF.loaded + window.__GLTF.failed >= window.__GLTF.total)){
+    window.__ready = true;
+    // TEST_MODE 섀도 동결: 인트로 프레임들이 섀도 맵을 이미 렌더함 — autoUpdate 꺼지면 모든 shot이
+    // 동일 동결 맵 사용. (ShadowNode.needsRefresh의 frameId 게이트는 0.187에서 조작 불가 —
+    // renderer.updateFrame 부재 실측, probe8.) 태양은 로드 시 포커스(0,0) 유지: 라이더(1.4,-26.5)는
+    // 중심에서 26.5m < shadowRange 60 → 커버리지 문제 없고, 방향광이라 광선 방향은 불변.
+    if (TEST_MODE){
+      scene.traverse((o) => {
+        if (o.isDirectionalLight && o.castShadow){ o.shadow.autoUpdate = false; o.shadow.needsUpdate = false; }
+      });
     }
   }
 }
@@ -191,6 +229,90 @@ window.__DBG = {
              ahead2m: +getHeight(x+fx*2, z+fz*2).toFixed(2),
              ahead5m: +getHeight(x+fx*5, z+fz*5).toFixed(2) };
   },
+};
+
+/* ---- STEP 1: 캡처 훅 — 참조 src/main.js:53-77 + ELDERIA_WORK.md §5 STEP 1 준수 ---- */
+const SHOT_CAMS = {   // 자전거 기준 상대 카메라 [오른쪽, 위, 앞] + fov + 바라보는 높이 (참조 동일 값)
+  hero:  [[-2.3, 1.35, 2.7],  34, 0.85],
+  side:  [[-3.6, 1.0, 0],     32, 0.85],
+  face:  [[-0.55, 1.6, 1.55], 26, 1.42],
+  pedal: [[-1.5, 0.55, 0.35], 30, 0.42],
+  back:  null,         // 추격 카메라 (updateRideCamera)
+};
+window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
+  renderer.setAnimationLoop(null);
+  // 상태 초기화: 스폰 + 헤딩 π + 속도 강제 (참조 :58-59)
+  rider.pos.set(1.4, 0, -26.5); rider.pos.y = getHeight(1.4, -26.5);
+  rider.heading = Math.PI; rider.speed = v;
+  rider.steer = 0; rider.lean = 0; rider.crank = 0; rider.wheelRot = 0; rider.pitch = 0;
+  lookYaw = 0; lookPitch = 0;
+  // 카메라 instant snap: SHOT 전 카메라 위치 의존 제거 (실행 간 결정론)
+  camera.position.set(rider.pos.x - Math.sin(rider.heading) * 4.7, rider.pos.y + 2.2,
+                      rider.pos.z - Math.cos(rider.heading) * 4.7);
+  // 입력 매핑: capture의 steer 왼쪽 +1 = 우리 A키 왼쪽 +1 (p6:711 동일 관례)
+  keys.KeyW = v > 0; keys.KeyS = false;
+  keys.KeyA = steer > 0.01; keys.KeyD = steer < -0.01;
+  if (window.__capeReset) window.__capeReset();
+  for (let i = 0; i < 60; i++){
+    updateRider(1 / 60);
+    rider.speed = v;                                  // 속도 강제 (참조 :59)
+    if (window.__capeStep) window.__capeStep(1 / 60);
+    updateRideCamera(1 / 60);
+  }
+  if (crank !== null){ rider.crank = crank; updateRider(0); }   // 페달 위상 재포즈 (참조 :60)
+  const c = SHOT_CAMS[name];
+  if (c){
+    // 참조 표의 u/c[2]는 라이더 기준 상대 오프셋(머리/눈/페달 높이) —plateau 위 라이더(y≈35)에서
+    // 절대값으로 쓰면 카메라가 지면 34m 아래에 박힌다(실측: terrain 밑면+나무만 보임). 상대화 필수.
+    const [r, u, f] = c[0], fx = Math.sin(rider.heading), fz = Math.cos(rider.heading);
+    camera.position.set(rider.pos.x - fz * r + fx * f, rider.pos.y + u, rider.pos.z + fx * r + fz * f);
+    camera.fov = c[1]; camera.updateProjectionMatrix();
+    camera.lookAt(rider.pos.x, rider.pos.y + c[2], rider.pos.z);
+  }
+  // 결정론 settle: TEST_MODE가 프레임 업데이트를 동결했으므로 — 잔디를 여기서 라이더 위치로 맞춘다.
+  // 인트로 중 grassUpdate 호출 없음 → rng 스트림 위치 결정론 → 잔디 배치 실행 간 동일.
+  // 태양은 움직이지 않는다: 섀도 맵은 __ready에서 동결(로드 시 포커스 (0,0) 기준) — 태양을 이동
+  // 하면 섀도 룩업 매트릭스와 동결 맵이 불일치한다 (실측: shot 간 픽셀 11-14% 차이).
+  GRASS.pending.length = 0;
+  grassUpdate(rider.pos.x, rider.pos.z);
+  grassProcessPending(1e9);
+  // 폴백 케이프 kill 세이프티 넷: renderFrame이 첫 렌더 후 __capeKillOnce를 이미 호출
+  // (멱등) — 극단적으로 미실행이면 여기서 렌더 직전 제거
+  if (window.__capeKillOnce) window.__capeKillOnce();
+  // 프레젠테이션+메트릭 렌더: 직접 렌더만 사용. 실측: __shot이 루프를 멈추면 RenderPipeline의
+  // scene 패스가 재렌더를 건너뛰고 낡은 RT 내용(인트로 궤도 프레임)을 내보낸다. 직접 렌더는
+  // 메트릭 프레임=프레젠테이션 프레임 일치를 보장한다. 파이프라인은 정상 게임플레이에서 사용
+  // (루프 구동이라 정상 동작 — 사용자 실기 확인됨). 캡처에는 포스트 FXAA/그레이드 미적용 —
+  // STEP 간 비교의 baseline 일관성 유지 (ELDERIA_WORK.md §5 STEP 1)
+  renderer.info.reset();
+  renderer.render(scene, camera);
+  const r1 = { drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles };
+  renderer.info.reset();
+  renderer.render(scene, camera);
+  const drawCalls = renderer.info.render.drawCalls, triangles = renderer.info.render.triangles;
+  const r2 = { drawCalls, triangles };
+  const stats = {
+    ikMiss: 0,                        // 임시 — STEP 5-6 실측 (가이드 §5 STEP 1.2)
+    ribbon: 0,                        // 임시 — 리본 코드 없음
+    lean: -rider.lean,                // 실측 기울기(왼쪽 +): 왼쪽 선회 → rider.lean<0 → 메트릭 +
+    crank: rider.crank, wheel: rider.wheelRot,
+    footPedal: [0, 0], handGrip: [0, 0],   // 임시 — STEP 5-6 실측
+    drawCalls, triangles,
+    backend: renderer.backend && renderer.backend.isWebGPUBackend ? 'webgpu' : 'webgl2',
+    // 결정론 진단용 상태(capture_diff 원인 추적): 카메라/라이더 위치·fov
+    cam: camera.position.toArray().map((x) => +x.toFixed(4)),
+    fov: +camera.fov.toFixed(4),
+    riderPos: rider.pos.toArray().map((x) => +x.toFixed(4)),
+    r1, r2,
+  };
+  // 컴포지트 동기화: headless RAF는 타이머 기반(합성 프레임별 아님) + SwiftShader 프레임
+  // 생성에 수 초 → 실시간 대기해야 스크린샷이 이 SHOT의 프레임을 잡는다 (실측: 150ms 대기는
+  // 이전 프레임(인트로 궤도)을 잡음)
+  const gl = renderer.getContext ? renderer.getContext() : null;
+  if (gl && gl.finish) gl.finish();
+  await new Promise((res) => setTimeout(res, 7000));
+  keys.KeyW = false; keys.KeyA = false; keys.KeyD = false; keys.KeyS = false;
+  return stats;
 };
 
 renderer.setAnimationLoop(renderFrame);

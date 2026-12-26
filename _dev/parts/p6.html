@@ -619,21 +619,24 @@ const CapeCloth = class {
   })();
   capeMat.roughnessNode = F(0.88);
   capeMat.metalnessNode = F(0);
-  // WebGL2 폴백: 이 케이프의 TSL colorNode(positionWorld 프랙탈 노이즈)가
-  // 폴백 백엔드에서 드로를 통째로 깨뜨린다(관측: colorNode 유지=메시 사라짐).
-  // 요령: 재질 생성 후 첫 렌더 이후에(colorNode 제거 + needsUpdate)야 비로소
-  // 정상 프로그램으로 재컴파일된다 — init 시점 제거는 소용없음(관측).
-  // 그래서 첫 몇 프레임 동안 제거를 반복한다. WebGPU는 노이즈 유지.
+  // WebGL2 폴백: 케이프의 TSL 노드 채널(colorNode/roughnessNode/metalnessNode)이 폴백
+  // 백엔드에서 드로를 깨뜨린다 — 실측: colorNode만 제거해도 드로 0(metalnessNode/
+  // roughnessNode 잔존), 모든 *Node 제거 + needsUpdate = 렌더 OK (cape_probe3 픽셀
+  // 샘플링 확인). 그리고 init 시점(첫 렌더 전) 제거는 효과 없음 — 첫 렌더 이후에야
+  // 재컴파일된다. 그래서 p9 renderFrame이 첫 렌더 후 __capeKillOnce를 호출한다(멱등).
+  // WebGPU는 노이즈 유지.
   // 주의: capeMat.flatShading도 폴백에서 켜지 말 것 — 드로가 사라지는 관찰 동일.
   if (window.__BACKEND !== 'WebGPU'){
-    let kills = 0;
-    const killColorNode = () => {
-      capeMat.colorNode = null;
+    let killed = false;
+    window.__capeKillOnce = () => {
+      if (killed) return;
+      killed = true;
+      capeMat.roughness = 0.88;      // 노드 채널 제거 → 스칼라 대체 (본래 F(0.88))
+      capeMat.metalness = 0;
+      for (const k of Object.keys(capeMat)) if (k.endsWith('Node')) capeMat[k] = null;
       capeMat.color.set(0x7E212B);   // 0x8E2430 / 0x5C1A22 노이즈 쌍의 중간값
       capeMat.needsUpdate = true;
-      if (++kills < 10) requestAnimationFrame(killColorNode);
     };
-    requestAnimationFrame(killColorNode);
   }
   const capeMesh = new THREE.Mesh(cape.geo, capeMat);
   capeMesh.name = 'rider_cape';

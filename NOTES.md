@@ -64,8 +64,80 @@ ELDERIA_WORK.md 규칙 2에 따라 STEP마다 변경 파일/검사 결과/남은
 - `_dev/parts/p13.html`: GLTF 레이어 (CC0 동물 15종)
 - `_dev/build.mjs`, `STATE.md`, `MESSENGER_REVIEW.md`, 진단 하네스 다수(cape_*.mjs 등)
 
-## 다음: STEP 1 (기존 게임에 캡처 기능 넣기)
+## STEP 1. 캡처 기능 (2026-12-27 완료 — 결정론 검증은 아래 표 참조)
 
-- `window.__ready` + `window.__shot(name, {v, crank, steer})` 추가 (참조 `src/main.js`의 SHOTS/`__shot` 준수)
-- `?test=1`이면 시작 화면 건너뛰기
-- 검증: `captures/before/` 이미지 생성 + 2회 실행 동일(back.png 결정론)
+### 변경 파일
+
+- `_dev/parts/p9.html`:
+  - `TEST_MODE`(`?test=1`): DOM UI 전부 숨김(title/hint/hud/loading/bar/step) + `updateWind`/`__gltfTick` 동결(실행 간 결정론)
+  - `window.__ready`(소문자): 4프레임 렌더 + `__GLTF.loaded+failed >= total` 게이트(capture.mjs 대기 조건 — 동물 로드 타이밍 비결정론 제거). 기존 `__READY`(대문자)는 유지
+  - `window.__shot(name, {v, crank, steer})`: 참조 `src/main.js:53-77` 준수 — 루프 정지, 스폰 초기화(heading π), 카메라 instant snap, 60×(1/60) step(updateRider+__capeStep+updateRideCamera), 속도 강제, crank 위상 재포즈(`updateRider(0)`), SHOT_CAMS(hero/side/face/pedal/back=null 추격), 메트릭 반환
+  - renderFrame: 첫 렌더 후 `__capeKillOnce` 호출(아래 케이프 수정)
+- `_dev/parts/p6.html`: 폴백 케이프 kill 재작업 — 10틱 rAF colorNode 제거(망가짐) → `window.__capeKillOnce`(멱등): **모든 `*Node` 채널 제거** + roughness 0.88/metalness 0 스칼라 + 평면색 0x7E212B + needsUpdate
+- `elderia_ref/shot_smoke.mjs`, `cape_probe{,2,3,4}.mjs`: 진단 하네스(스모크/프로브 — pixel diff 판별 포함)
+
+### STEP 1 중 규명된 폴백 백엔드 결함 (chain)
+
+1. **RenderPipeline 스테일 RT**: `__shot`이 루프를 멈추면 `renderPipeline.render()`의 scene 패스가 재렌더를 건너뛰고 낡은 RT(인트로 궤도 프레임)를 내보낸다 → `__shot`은 직접 렌더만 사용(메트릭=프레젠테이션 일치). 정상 게임플레이(루프 구동)는 정상 — 사용자 실기 확인됨. 캡처에는 포스트 미적용(baseline 일관성).
+2. **headless 합성 지연**: RAF는 타이머 기반(합성 프레임별 아님) + SwiftShader 프레임 생성 수 초 → 짧은 대기는 SHOT 이전 프레임(인트로)을 잡는다 → `__shot` 끝 `gl.finish()` + 실시간 7초 대기.
+3. **케이프 드로 0 (진범: metalnessNode/roughnessNode)**: p6의 10틱 rAF colorNode 제거는 헤드리스에서 첫 렌더 전에 다발생("init 시점 제거 무효" 관측) → 재질 망가진 상태. 프로브로 확정: colorNode만 null이어도 드로 0(metalnessNode/roughnessNode 잔존), **모든 `*Node` 제거 + 렌더 후 needsUpdate = 렌더 OK**(cape_probe3 픽셀 샘플링: 중심 픽셀 [205,189,192]→[207,237,200]; cape_probe4 diff 렌더: diffPixels 2195, 케이프 bbox 확인).
+4. **Dawn SwiftShader(--enable-unsafe-webgpu)**: 어댑터는 잡히나 장면 렌더 시 `Instance dropped in popErrorScope` ×N → 흑화면 → `SOFT_GL=1`(ANGLE SwiftShader → WebGL2 폴백)로 전환(가이드 비상 계획).
+
+### 메트릭 비고
+
+- `drawCalls`/`triangles`: 직접 렌더로 측정(파이프라인은 info 미누적 — 마지막 패스만 집계, 실측 1). 실측 draws **103** ≤150 ✓, triangles 2,338,300
+- `ikMiss`/`ribbon`/`footPedal`/`handGrip`: 임시 0/[0,0](가이드 §5 STEP 1.2 허용) — STEP 5-6에서 실측. **임시 PASS는 검증 아님**
+- `lean`: 실측(왼쪽 +) = `-rider.lean`. turn 샷(steer .8, v7): 키 이진 매핑 → rider.steer 0.44 → lean 0.191 < 0.2 → capture 체크 FAIL 예상 — **STEP 6(참조 stepBike 물리)에서 해결**. 완료 조건(§5 STEP 1)은 이미지+결정론만
+- 케이프 색: 0x7E212B 알베도 × 태양 3.6 + ACES → 연어색으로 blow-out(실측 avgColor [211,147,152]) — 렌더링 버그 아님, 조명/아트 문제 → STEP 4에서 조정
+
+### 결정론 검증 — 실패 원인 규명 (2026-12-27)
+
+**증상**: capture 1차(before) — stats.json 실행 간 동일이나 PNG 전체 DIFF(hero 62%/side 58%/face 66%/idle 64%).
+
+**원인 5종 (모두 실측으로 확정)**:
+
+1. **SHOT_CAMS Y 절대값 버그 (최대 원인)**: 참조 표의 `u`/`c[2]`(머리 1.35/눈 1.6/페달 0.55 등)는
+   라이더 기준 상대 오프셋인데 절대값으로 사용 → plateau 위 라이더(y≈35)에서 카메라가 y=1.35
+   (지면 34m 아래)에 박힘 → terrain 밑면+나무만 보임(garbage shot). 수정: `rider.pos.y + u` /
+   `rider.pos.y + c[2]` (p9 SHOT_CAMS 오버라이드). 픽셀 diff 61%→11%.
+2. **TEST_MODE 동결 목록 누락**: renderFrame의 `updateSunFocus`/`grassUpdate`/`grassProcessPending(4200)`/
+   `updateDucks`/`updatePteranodons`/`swimDucks`/`dragonMain`/`dragonFar`/`butterflies`가 동결되지 않아
+   인트로 프레임 수(스위프트 셰이더 타이머)에 따라 shot 시점 상태가 달라짐. 수정: 전부 `if (!TEST_MODE)` 이동.
+3. **잔디 rng 스트림**: `grassUpdate`가 글로벌 `rng()`로 슬롯 재배치 — 인트로 중 호출 여부가 실행마다 달라
+   rng 스트림 위치가 달라지는 문제. 수정: __shot settle에서 `GRASS.pending.length=0` + `grassUpdate(rider)` +
+   `grassProcessPending(1e9)` 완전 드레인 → 인트로 호출 없음(동결) + shot당 결정론적 settle.
+4. **섀도 맵 갱신 타이밍**: ShadowNode.needsRefresh는 frameId 게이트(ShadowBaseNode:263) —
+   `setAnimationLoop(null)`이 rAF 루프를 막지 않고(0.187: frameAutoUpdate 분기 없음) 7초 대기 중
+   frameId가 증가하며 shot마다 섀도 재렌더 여부가 달라짐 (실측: shot1 r1/r2=77 드로·구섀도, shot2 r1=170
+   드로·신규섀도 → 픽셀 11-14% 차이). 0.187엔 `renderer.updateFrame` 없음(probe8 실측) → frameId 조작 불가.
+   수정: __ready 시 TEST_MODE에서 `sun.shadow.autoUpdate=false` 동결 + settle에서 태양 이동 제거
+   (로드 시 포커스 (0,0) 유지 — 라이더 26.5m < shadowRange 60 커버리지 OK, 방향광이라 광선 방향 불변).
+5. **TSL 내장 `time` 미동결**: 물 파도/폼/roughness(p3:116-144)·잔디 sway(p4:66)가 `time`으로 스크롤 —
+   `time` uniform은 `onRenderUpdate((frame)=>frame.time)`로 매 렌더 주입(Timer.js:10). 수정: TEST_MODE
+   init에서 `nodeFrame.update` 오버라이드(원본 호출 후 `time=0` 리셋) — frameId는 증가 유지
+   (renderLists 컬링 캐시가 frameId 기준이라 동결 시 후속 shot 컬링이 낡아짐).
+
+**검증**: hero_double(런 내 shot×2) 픽셀 diff 61%→10.76%→(섀도 동결)→**0.25%**(sparse 상단 잔존 —
+첫 shot 대 후속 shot 상태차, 순서 고정이라 실행 간엔 동일) → hero_fresh(독립 페이지 로드 2회, 첫 shot)
+픽셀 diff **0.000% (0/786432) bit-identical** ✓.
+
+**capture ×2 (before3 vs before4) 결과 — PASS**:
+- **PNG 7종 전부 bit-identical**(sha256 일치): hero/side/face/back/turn/idle/pedal_sheet ✓
+- stats.json 완전 동일 ✓ — crank 시트 p0~p7 = i·π/4 (0→5.50), wheel 13.85(v5)/19.27(v7)/0(idle)
+- draws max **93**(back) ≤150 → **draw call 체크 PASS** (이전 178은 카메라 Y 버그의 지면 아래(지하)
+  렌더 비정상 컬링 — 수정으로 해소)
+- turn lean 0.186 < 0.2 → FAIL(예상 — 키 이진 매핑 cap, STEP 6 stepBike 물리에서 해결 예정)
+- backend webgl2(SOFT_GL=1), errors none
+- VLM 검증: back = 성+추격 뷰+동물(기본선 6/10), pedal_sheet = 8phase 점진 회전+발 접지 ✓,
+  side = 라이더/자전거 측면 프로파일(placeholder 캐릭터 아티팩트 = STEP 5 대상), turn = 케이프 렌더
+  (평면적으로 보임 = STEP 4 아트)
+- **selftest(정상 모드 ?selftest=1&q=low): allPass ✓** — TEST_MODE/__shot 게이팅이 정상 게임플레이
+  무영향 확인 (회귀 안전)
+- 부수 수정: `_dev/selftest_run.mjs` chromium 경로 동적 해석 (고정 1223 → 캐시 최신 chromium-* —
+  playwright 1.66.1 설치를 1260으로 교체하며 깨졌음)
+
+### STEP 2 준비 사항 (VLM 판정기)
+
+- `vlm_judge.mjs`: OpenAI 호환 비전 엔드포인트 필요(`VLM_URL` 기본 :8080/v1, `VLM_MODEL` 기본 qwen4-35b-a3b) — 로컬 :8080 응답 없음, Strata(:47831/v1)는 models 빈 배열·비전 지원 미확인
+- questions.json 4세트(hero 6/back 6/pedal_sheet 3/turn 2) — 3표 결판, 순서 shuffle, json_schema
+- 미정: 로컬 비전 엔드포인트 가용성 → 사용자 확인 필요. 없으면 수치 검사 + 사람 확인 대체(가이드 허용)

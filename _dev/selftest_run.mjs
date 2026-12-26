@@ -1,6 +1,10 @@
 // 자기 검증 러너: ?selftest=1 로 90프레임 샘플 → SELFTEST JSON 대기
 import { chromium } from 'playwright-core';
-const EXE = '/home/dontcryme/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome';
+import { readdirSync } from 'node:fs';
+// chromium 빌드 버전은 playwright 업데이트마다 바뀜(1223→1260 실측) — 캐시에서 최신 chromium-* 동적 해석
+const CACHE = `${process.env.HOME}/.cache/ms-playwright`;
+const VER = readdirSync(CACHE).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => parseInt(a.slice(9)) - parseInt(b.slice(9))).pop();
+const EXE = `${CACHE}/${VER}/chrome-linux64/chrome`;
 const URL = 'http://localhost:8321/index.html?selftest=1&q=low';
 const browser = await chromium.launch({ executablePath: EXE, headless: true,
   args: ['--no-sandbox','--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader','--disable-dev-shm-usage'] });
