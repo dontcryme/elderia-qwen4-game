@@ -1,5 +1,9 @@
 # Following along to recreate GPT Astra 6.3-style game-building results using qwen4 35b a3b
 
+**🌐 Language**: [한국어](README.md) · English · [日本語](README.ja.md) · [中文](README.zh.md)
+
+**🎮 Live Demo**: <https://dontcryme.github.io/elderia-qwen4-game/> — open and click to start
+
 An experiment in following along to transform **ELDERIA (The Windward Isle)** — a 3D bicycle-riding game built with three.js — into a hand-drawn art style. The goal: a hand-drawn look with simple color planes, dark outlines, low saturation, and three-step shading. Both the coding and the visual judgment (VLM) are handled by a local LLM (qwen4-35b-a3b-ud-q5_k_xl served via Strata).
 
 Nothing was extracted or copied from any reference game: the palette, materials, and outline pipeline were re-implemented from scratch, and every sound (BGM, animal calls) is procedurally synthesized with WebAudio.

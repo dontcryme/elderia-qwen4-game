@@ -7,3 +7,7 @@ elderia_ref/assets/raw/
 captures/
 # abeto 저작물(학습 전용) — 절대 커밋 금지
 _dev/assets/messenger-study/
+
+# 로컬 임시/참조 사본 (저장소 미포함)
+_dev/refer/
+index - 복사본.html
