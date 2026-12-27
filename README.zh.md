@@ -1,10 +1,10 @@
-# 使用 qwen4 35b a3b 跟随复刻 GPT Astra 6.3 式游戏制作成果
+# 用 Qwen4 35B A3B 制作 Astra 6.3 风格游戏
 
 **🌐 语言**: [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · 中文
 
 **🎮 在线演示**: <https://dontcryme.github.io/elderia-qwen4-game/> — 打开后点击即可开始
 
-用 three.js 制作的 3D 骑自行车游戏 — **ELDERIA(风之岛 · THE WINDWARD ISLE)** — 跟随转换为手绘艺术风格的实验。目标是简单色块、深色描边、低饱和度、三段明暗的手绘观感。编码与视觉判定(VLM)由本地 LLM(Strata 服务的 qwen4-35b-a3b-ud-q5_k_xl)承担。
+一个实验: 检验 Qwen4 35B A3B 能否做出 GPT Astra 6.3 制作并引发热议的那种风格的游戏。包含 three.js WebGPU 自行车岛屿游戏与手绘风格渲染转换。
 
 没有提取或复制任何参照游戏的风格: 调色板、材质、描边管线全部从头重新实现, 所有声音(BGM、动物叫声)都用 WebAudio 程序化合成。
 

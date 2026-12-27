@@ -1,10 +1,10 @@
-# qwen4 35b a3b 활용하여 GPT Astra 6.3 으로 게임만들기 같은 결과 따라해보기
+# Qwen4 35B A3B로 Astra 6.3 스타일 게임 만들기
 
 **🌐 언어**: 한국어 · [English](README.en.md) · [日本語](README.ja.md) · [中文](README.zh.md)
 
 **🎮 Live Demo**: <https://dontcryme.github.io/elderia-qwen4-game/> — 열면 클릭 한 번으로 시작
 
-three.js로 만든 3D 자전거 타기 게임 — **ELDERIA(바람의 섬 · THE WINDWARD ISLE)** — 을 손그림 화풍으로 변환하는 따라하기 실험이다. 목표는 단순한 색면, 짙은 외곽선, 낮은 채도, 3단 명암의 손그림 룩이다. 코딩과 시각 판정(VLM)을 로컬 LLM(Strata가 서빙하는 qwen4-35b-a3b-ud-q5_k_xl)이 담당했다.
+GPT Astra 6.3으로 만들어 화제가 된 스타일의 게임을 Qwen4 35B A3B로도 만들 수 있는지 알아보는 실험. three.js WebGPU 자전거 섬 게임과 손그림 화풍 변환 포함.
 
 참조 게임의 화풍을 추출하거나 복제하지 않았다: 팔레트·재질·외곽선 파이프라인을 처음부터 재현했고, 모든 소리(BGM, 동물 울음)는 WebAudio로 절차적 합성했다.
 
