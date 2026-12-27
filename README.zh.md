@@ -1,6 +1,6 @@
 # 用 Qwen4 35B A3B 制作 Astra 6.3 风格游戏
 
-**🌐 语言**: [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · 中文
+**🌐 语言**: [한국어](README.ko.md) · [English](README.md) · [日本語](README.ja.md) · 中文
 
 **🎮 在线演示**: <https://dontcryme.github.io/elderia-qwen4-game/> — 打开后点击即可开始
 
@@ -118,4 +118,4 @@ ELDERIA_WORK.md          工作指南(STEP 0~9)
 
 ## 其他语言
 
-- [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md)
+- [한국어](README.ko.md) · [English](README.md) · [日本語](README.ja.md)
