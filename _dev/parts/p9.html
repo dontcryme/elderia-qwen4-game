@@ -88,10 +88,13 @@ const TURBO = clamp(parseFloat(URLP.get('turbosim') || '1'), 0.5, 4);   // 검�
 function renderFrame(){
   const dt = Math.min(clock.getDelta(), 0.05) * TURBO;
   if (window.__selftest && window.__selftest.on) selftestTick();
-  if (window.__UI && window.__UI.paused){
-    // 일시정지: 시뮬레이션 정지, 렌더만 유지
-    if (renderPipeline) renderPipeline.render();
-    else renderer.render(scene, camera);
+  if (window.__frozen || (window.__UI && window.__UI.paused)){
+    // 정지/일시정지: 시뮬레이션 정지, 렌더만 유지 — STEP 4: inkPipe 루프 구동(낡은 RT 회피)
+    // stats는 render.drawCalls(프레임값)로 읽는다 — render.calls는 '런치 이후 누적'이며
+    // three Info.reset()이 지우지 않음(r187 소스 확인) — 읽으면 '누적 환상'이 생긴다(STEP 4 오진 교훈 교훈).
+    inkPipe.render();
+    const _fi = _inf();
+    window.__frameStats = { drawCalls: _fi.drawCalls, triangles: _fi.triangles };
     renderer.info.reset();
     return;
   }
@@ -105,12 +108,14 @@ function renderFrame(){
     updateRideCamera(dt);
     if (window.__capeStep) window.__capeStep(dt);
     AudioSys.update(dt, rider.speed, isRoad(rider.pos.x, rider.pos.z));
+    AudioSys.updateAnimals(rider.pos, rider.heading, dt);
     viewFocus.set(rider.pos.x, rider.pos.z);
   } else if (camMode === 'cinema'){
     // 시네마: 라이더는 계속 달리고, 카메라는 천천히 공전
     updateRider(dt);
     if (window.__capeStep) window.__capeStep(dt);
     AudioSys.update(dt, rider.speed, isRoad(rider.pos.x, rider.pos.z));
+    AudioSys.updateAnimals(rider.pos, rider.heading, dt);
     cinemaT += dt;
     const ca = cinemaT*0.20;
     _cinemaDes.set(rider.pos.x + Math.cos(ca)*9.5,
@@ -145,8 +150,7 @@ function renderFrame(){
   updateHUD(dt, camMode === 'ride' ? ` · ${Math.round(Math.abs(rider.speed)*3.6)} km/h` : '');
   if (window.__UI) window.__UI.update(dt);
 
-  if (renderPipeline) renderPipeline.render();
-  else renderer.render(scene, camera);
+  inkPipe.render();   // STEP 4: 잉크 외곽선 파이프라인(기존 후처리 대체)
   if (window.__capeKillOnce) window.__capeKillOnce();   // 폴백 케이프: 첫 렌더 후 제거 (init 시점 제거는 무효 — 관측)
   renderer.info.reset();                       // P4-0: WebGPU는 프레임별 수동 reset
 
@@ -192,9 +196,9 @@ window.addEventListener('keydown', e => {
       rows[k] = (rows[k] || 0) + 1;
     });
     const sorted = Object.entries(rows).sort((a,b) => b[1]-a[1]);
-    console.log('[AUDIT] visible draw objects: ' + total + ' | last-frame calls: ' + renderer.info.render.calls);
+    console.log('[AUDIT] visible draw objects: ' + total + ' | last-frame drawCalls: ' + renderer.info.render.drawCalls);
     for (const [k, v] of sorted) console.log('[AUDIT] ' + v + '  ' + k);
-    window.__AUDIT = { total, calls: renderer.info.render.calls, rows: sorted };
+    window.__AUDIT = { total, drawCalls: renderer.info.render.drawCalls, rows: sorted };
   }
 });
 
@@ -240,7 +244,7 @@ const SHOT_CAMS = {   // 자전거 기준 상대 카메라 [오른쪽, 위, 앞]
   back:  null,         // 추격 카메라 (updateRideCamera)
 };
 window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
-  renderer.setAnimationLoop(null);
+  window.__frozen = true;   // STEP 4: 루프는 켠 채 시뮬레이션만 동결 — inkPipe 루프 구동 렌더(낡은 RT 회피)
   // 상태 초기화: 스폰 + 헤딩 π + 속도 강제 (참조 :58-59)
   rider.pos.set(1.4, 0, -26.5); rider.pos.y = getHeight(1.4, -26.5);
   rider.heading = Math.PI; rider.speed = v;
@@ -279,18 +283,17 @@ window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
   // 폴백 케이프 kill 세이프티 넷: renderFrame이 첫 렌더 후 __capeKillOnce를 이미 호출
   // (멱등) — 극단적으로 미실행이면 여기서 렌더 직전 제거
   if (window.__capeKillOnce) window.__capeKillOnce();
-  // 프레젠테이션+메트릭 렌더: 직접 렌더만 사용. 실측: __shot이 루프를 멈추면 RenderPipeline의
-  // scene 패스가 재렌더를 건너뛰고 낡은 RT 내용(인트로 궤도 프레임)을 내보낸다. 직접 렌더는
-  // 메트릭 프레임=프레젠테이션 프레임 일치를 보장한다. 파이프라인은 정상 게임플레이에서 사용
-  // (루프 구동이라 정상 동작 — 사용자 실기 확인됨). 캡처에는 포스트 FXAA/그레이드 미적용 —
-  // STEP 간 비교의 baseline 일관성 유지 (ELDERIA_WORK.md §5 STEP 1)
-  renderer.info.reset();
-  renderer.render(scene, camera);
-  const r1 = { drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles };
-  renderer.info.reset();
-  renderer.render(scene, camera);
-  const drawCalls = renderer.info.render.drawCalls, triangles = renderer.info.render.triangles;
-  const r2 = { drawCalls, triangles };
+  // STEP 4 프레젠테이션+메트릭 렌더: __frozen → 루프가 렌더만 계속(inkPipe 루프 구동).
+  // 기존 실측(STEP 1): 루프 정지 + 수동 pipe.render() → 낡은 RT — 그래서 루프를 켠둔다.
+  // 동결 프레임은 매 프레임 동일(TEST_MODE 시간 동결) → 결정론 유지. 캡처에 잉크 외곽선 포함.
+  // 컴포지트 동기화: headless RAF는 타이머 기반 + SwiftShader 프레임 생성에 수 초 → 실시간 대기
+  const gl = renderer.getContext ? renderer.getContext() : null;
+  if (gl && gl.finish) gl.finish();
+  await new Promise((res) => setTimeout(res, 7000));
+  const r1 = { ...(window.__frameStats || { drawCalls: 0, triangles: 0 }) };
+  await new Promise((res) => setTimeout(res, 400));
+  const r2 = { ...(window.__frameStats || { drawCalls: 0, triangles: 0 }) };
+  const drawCalls = r2.drawCalls, triangles = r2.triangles;
   const stats = {
     ikMiss: 0,                        // 임시 — STEP 5-6 실측 (가이드 §5 STEP 1.2)
     ribbon: 0,                        // 임시 — 리본 코드 없음
@@ -305,12 +308,6 @@ window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
     riderPos: rider.pos.toArray().map((x) => +x.toFixed(4)),
     r1, r2,
   };
-  // 컴포지트 동기화: headless RAF는 타이머 기반(합성 프레임별 아님) + SwiftShader 프레임
-  // 생성에 수 초 → 실시간 대기해야 스크린샷이 이 SHOT의 프레임을 잡는다 (실측: 150ms 대기는
-  // 이전 프레임(인트로 궤도)을 잡음)
-  const gl = renderer.getContext ? renderer.getContext() : null;
-  if (gl && gl.finish) gl.finish();
-  await new Promise((res) => setTimeout(res, 7000));
   keys.KeyW = false; keys.KeyA = false; keys.KeyD = false; keys.KeyS = false;
   return stats;
 };

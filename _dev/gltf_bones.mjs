@@ -38,7 +38,7 @@ const out = await page.evaluate(`(() => {
         rec2.boneCount = bones.length;
         rec2.bindMode = m.bindMode;
         rec2.bindMatrixHead = Array.from(m.bindMatrix.elements.slice(0,4)).map(x=>+x.toFixed(3));
-        // 스키닝 적용 정점 샘플: skinIndex/Weight로 본 월드位置上의 정점 추정
+        // 스키닝 적용 정점 샘플: skinIndex/Weight로 본 월드 위치상의 정점 추정
         const g = m.geometry;
         const si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
         rec2.hasSkinAttrs = !!(si && sw);

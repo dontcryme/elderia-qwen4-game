@@ -51,7 +51,7 @@ const UI = (() => {
     return e;
   };
 
-  /* ---- 로고 (좌상단): 오리지널 SVG 해图标 + 세계 이름 ---- */
+  /* ---- 로고 (좌상단): 오리지널 SVG 바다 아이콘 + 세계 이름 ---- */
   const logo = el('div', 'ui-logo');
   logo.innerHTML = `
     <svg width="34" height="34" viewBox="0 0 34 34">
@@ -98,6 +98,7 @@ const UI = (() => {
     <span class="kcap">A</span><span class="kcap">D</span><span class="kh">조향</span>
     <span class="kcap">S</span><span class="kh">브레이크</span>
     <span class="kcap" style="min-width:44px">Space</span><span class="kh">크루즈</span>
+    <span class="kcap" style="min-width:44px">Shift</span><span class="kh">대시</span>
     <span class="kcap">V</span><span class="kh">시네마</span>
     <span class="kh" style="opacity:.7">| 드래그: 둘러보기</span>`;
 
@@ -247,7 +248,7 @@ const UI = (() => {
         kmhEl.textContent = Math.round(shownKmh);
         distEl.textContent = (dist/1000).toFixed(2) + ' km';
         // 게이지: 135° 시작, 270° sweeps (dasharray 141.3 = 3/4 원)
-        const frac = clamp(shownKmh/40, 0, 1);
+        const frac = clamp(shownKmh/55, 0, 1);   // 대시(52km/h)까지 게이지에 표시
         gauge.setAttribute('stroke-dashoffset', String(141.3*(1-frac)));
         gauge.setAttribute('stroke', frac > 0.75 ? '#ffcf6e' : '#7fd4a8');
       }

@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const order = ['p1','p2','p3','p4','p5','p6','p7','p11','p12','p8','p10','p13','p9'];
+const order = ['p1','p0','p2','p3','p4','p5','p6','p7','p11','p12','p8','p10','p13','p9'];
 let out = '';
 for (const p of order){
   let chunk = readFileSync(join(here, 'parts', p + '.html'), 'utf8');

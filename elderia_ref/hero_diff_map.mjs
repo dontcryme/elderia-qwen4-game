@@ -18,7 +18,7 @@ for (let y = 0; y < H; y++){
   }
 }
 console.log('diff%', (100 * diff / (W * H)).toFixed(2), 'sum', sumd, 'avgD', (sumd / Math.max(diff, 1)).toFixed(1));
-// 8x8 셀 히트맵 (16列 x 12行 → 128px cells)
+// 8x8 셀 히트맵 (16열 x 12행 → 128px cells)
 let map = '';
 for (let gy = 0; gy < 12; gy++){
   let row = '';

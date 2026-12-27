@@ -1,5 +1,4 @@
 /* ================= 2. RENDERER & HUD ================= */
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 
 const renderer = new THREE.WebGPURenderer({ antialias: true });
 await renderer.init();
@@ -8,9 +7,7 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = !URLP.get('noshadow');
 renderer.info.autoReset = false;               // P4-0: 프레임별 수동 reset (p9)   // ?noshadow=1 진단용
 renderer.shadowMap.type = THREE.PCFShadowMap;   // r187에서 PCFSoft 제거됨
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.82;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
+// STEP 4: 톤매핑·색공간·배경·조명은 setupLook(p0)이 설정 — NoToneMapping + SRGB
 document.getElementById('app').appendChild(renderer.domElement);
 
 const isWebGPU = !!(renderer.backend && renderer.backend.isWebGPUBackend === true);
@@ -19,7 +16,7 @@ console.log('[ELDERIA] backend:', window.__BACKEND, '| preset:', Q.name, '| seed
 
 /* ---- scene · fog · camera ---- */
 const scene = new THREE.Scene();
-const FOG_COLOR = new THREE.Color(0xDCBF98);   // 골든아워 지평선 haze — 하늘과 일치적으로 튜닝
+const FOG_COLOR = new THREE.Color(COLORS.sky);   // STEP 4: 안개색 = 팔레트 하늘(평탄 배경과 일치)
 scene.fog = new THREE.Fog(FOG_COLOR, 500, 3200);
 const camera = new THREE.PerspectiveCamera(58, innerWidth/innerHeight, 0.1, 6200);
 camera.position.set(335, 96, 0);
@@ -27,16 +24,16 @@ camera.position.set(335, 96, 0);
 /* ---- HUD ---- */
 const hudEl = document.getElementById('hud');
 let hudAcc = 0, hudFrames = 0, hudFps = 0;
-const _inf = () => (renderer.info && renderer.info.render) ? renderer.info.render : { calls: 0, triangles: 0 };
+const _inf = () => (renderer.info && renderer.info.render) ? renderer.info.render : { drawCalls: 0, triangles: 0 };
 function updateHUD(dt, extra){
   hudFrames++; hudAcc += dt;
   if (hudAcc >= 0.5){
     hudFps = Math.round(hudFrames/hudAcc); hudFrames = 0; hudAcc = 0;
     const inf = _inf();
-    window.__FPS = hudFps; window.__DRAWS = inf.calls; window.__TRIS = inf.triangles;
+    window.__FPS = hudFps; window.__DRAWS = inf.drawCalls; window.__TRIS = inf.triangles;
     hudEl.textContent =
       `${window.__BACKEND} · ${Q.name}${extra || ''}\n` +
-      `${hudFps} fps · ${inf.calls} draws`;
+      `${hudFps} fps · ${inf.drawCalls} draws`;
   }
 }
 
@@ -46,74 +43,13 @@ const SUN_DIR = new THREE.Vector3(
   Math.sin(SUN_AZ)*Math.cos(SUN_EL), Math.sin(SUN_EL), Math.cos(SUN_AZ)*Math.cos(SUN_EL)
 ).normalize();
 
-const sky = new SkyMesh();
-sky.scale.setScalar(3000);
-sky.turbidity.value = 3.8;
-sky.rayleigh.value = 2.4;
-sky.mieCoefficient.value = 0.0012;
-sky.mieDirectionalG.value = 0.58;
-sky.cloudScale.value = 0.0022;
-sky.cloudSpeed.value = 0.000013;
-sky.cloudCoverage.value = 0.42;
-sky.cloudDensity.value = 0.55;
-sky.cloudElevation.value = 0.42;
-sky.sunPosition.value.copy(SUN_DIR).multiplyScalar(450000);
-sky.material.fog = false;   // 하늘은 안개 영향 제외 (지평선 색은 FOG_COLOR로 일치)
-// SkyMesh 출력 스케일 보정: 물리 대기 산란 값이 노출 대비 너무 밝아(ACES 클리핑) 스케일다운
-sky.material.colorNode = sky.material.colorNode.mul(0.22);
-sky.showSunDisc.value = 0;  // 원반 대신 산란 글로우만 (블룸blob 방지)
-scene.add(sky);
+/* STEP 4: 대기 산란 하늘 제거 — 평탄 배경(setupLook scene.background = 팔레트 sky).
+ * 구름 blob은 STEP 7에서 참조(world.js) 스타일로 추가 예정. SUN_DIR은 섀도 포커스/풀 역광에 계속 사용. */
 
-/* ---- 환경광: 하늘만 담은 씬을 PMREM으로 구워 scene.environment (실패 시 그라디언트 폴백) ---- */
-{
-  let baked = false;
-  try {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    const skyEnv = new SkyMesh();
-    skyEnv.scale.setScalar(800);
-    skyEnv.turbidity.value = sky.turbidity.value;
-    skyEnv.rayleigh.value = sky.rayleigh.value;
-    skyEnv.mieCoefficient.value = sky.mieCoefficient.value;
-    skyEnv.mieDirectionalG.value = sky.mieDirectionalG.value;
-    skyEnv.cloudCoverage.value = sky.cloudCoverage.value;
-    skyEnv.cloudDensity.value = sky.cloudDensity.value;
-    skyEnv.cloudElevation.value = sky.cloudElevation.value;
-    skyEnv.sunPosition.value.copy(sky.sunPosition.value);
-    skyEnv.showSunDisc.value = 0;
-    envScene.add(skyEnv);
-    const rt = pmrem.fromScene(envScene, 0, 1, 2000);
-    scene.environment = rt.texture;
-    if ('environmentIntensity' in scene) scene.environmentIntensity = 0.55;
-    pmrem.dispose();
-    baked = true;
-    console.log('[ELDERIA] PMREM env baked from SkyMesh');
-  } catch (e){
-    console.warn('[ELDERIA] PMREM bake failed → gradient env fallback:', e && e.message);
-  }
-  if (!baked){
-    try {
-      const ec = document.createElement('canvas'); ec.width = 128; ec.height = 64;
-      const eg = ec.getContext('2d');
-      const grad = eg.createLinearGradient(0, 0, 0, 64);
-      grad.addColorStop(0.00, '#3f74c8'); grad.addColorStop(0.42, '#a9cdf0');
-      grad.addColorStop(0.52, '#f4d9b0'); grad.addColorStop(0.60, '#c9b183');
-      grad.addColorStop(1.00, '#4a5c30');
-      eg.fillStyle = grad; eg.fillRect(0, 0, 128, 64);
-      const envTex = new THREE.CanvasTexture(ec);
-      envTex.mapping = THREE.EquirectangularReflectionMapping;
-      envTex.colorSpace = THREE.SRGBColorSpace;
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromEquirectangular(envTex).texture;
-      if ('environmentIntensity' in scene) scene.environmentIntensity = 0.75;
-      envTex.dispose(); pmrem.dispose();
-    } catch (e2){ console.warn('[ELDERIA] env fallback failed too:', e2 && e2.message); }
-  }
-}
+/* STEP 4: PMREM 환경광 제거 — 툰 재질은 환경맵 미사용 */
 
-/* ---- 태양광 (그림자 카메라는 포커스Points 주변으로 이동) ---- */
-const sun = new THREE.DirectionalLight(0xFFD9A4, 3.6);
-sun.castShadow = true;
+/* ---- STEP 4: 조명 = setupLook(태양+반구광, NoToneMapping) — 섀도 카메라/바이어스는 게임 값 유지 ---- */
+const sun = setupLook(renderer, scene);
 sun.shadow.mapSize.set(Q.shadow, Q.shadow);
 {
   const sc = sun.shadow.camera;
@@ -123,7 +59,7 @@ sun.shadow.mapSize.set(Q.shadow, Q.shadow);
 }
 sun.shadow.bias = -0.00025;
 sun.shadow.normalBias = 0.25;   // 저각도 섀도 acne 방지 + 접지 그림자 균형
-scene.add(sun, sun.target);
+renderer.shadowMap.enabled = !URLP.get('noshadow');   // setupLook 이후 ?noshadow=1 재적용
 // P4-6: 섀도 텍셀 스냅 — 라이트 스페이스(right/up) 기준으로 포커스를 스냅해 그림자 swim 방지
 const _sunRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), SUN_DIR).normalize();
 const _sunUp = new THREE.Vector3().crossVectors(SUN_DIR, _sunRight).normalize();
@@ -142,8 +78,7 @@ function updateSunFocus(fx, fz){
 }
 updateSunFocus(0, 0);
 
-const hemi = new THREE.HemisphereLight(0xCFE4FF, 0x6A7D4A, 0.26);
-scene.add(hemi);
+/* STEP 4: 반구광은 setupLook이 추가 (#dcefee/#b9bfa0, 1.25) */
 
 /* ---- 바람 상태 (잔디·잎·깃발 공용) ---- */
 const wind = { dir: new THREE.Vector3(1, 0, 0.35).normalize(), strength: 1, t: R(0, 100), angle: R(0, 6.28) };

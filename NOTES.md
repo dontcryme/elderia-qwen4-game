@@ -230,3 +230,95 @@ spike(5/5) · grid(2/2) · noise(2/2) · read(2/2) · neon(2/2) · hands(1/1) ·
 
 - detail 0.045 > 0.038(전 0.054에서 개선) — 잔디 에지·성 블록 등 구조 에지. STEP 4 스타일 교체 후 재측정.
 - turn lean FAIL(0.186) 유지 — STEP 6에서 처리(기준선과 동일).
+
+## STEP 4. 화풍 교체 (2026-12-27 완료)
+
+### 변경
+
+- `_dev/parts/p0.html` 신규 — palette.js + style.js 이식: COLORS 34색, paint()/paintIndexed()(UV 팔레트칸 베이크), toonMaterial(3톤 램프 + MRT 잉크 데이터), createInkPipeline(화면공간 잉크 외곽선: wobble + 원경 페이드 + 2차미분 가짜선 제거), setupLook(NoToneMapping + 하늘 배경 + 태양/반구광), nearestPal(최근접 팔레트색 폴백)
+- `_dev/build.mjs` — 조립 순서에 p0 삽입(p1 다음)
+- `p2` — SkyMesh·PMREM×2·구 태양/반구광 제거 → setupLook 호출. SUN_DIR/updateSunFocus(섀도 포커스 추적)는 유지하고 setupLook 태양에 연결. FOG_COLOR = 팔레트 sky. ?noshadowdiag는 setupLook 이후 재적용
+- `p3` — 지형 MeshStandardNodeMaterial → toonMaterial({ink:0}) + zone colorNode 유지(도로 가시성) + paintIndexed('grass') + noReskin. zone 색 6종 팔레트 리컬러(잔디→grass, 모래→path/pathDark, 바위→stoneDark, 눈→cloud, 도로→pathDark). water.name 추가
+- `p4` — 풀 colorNode 팔레트 리컬러(root grassDark/tip grassLight/tipDry path/역광 grassLight) + 블레이드 위치 노이즈 제거. 나무 잎 tint 3종 팔레트(leafA/leafC/leafB). 꽃 PALETTE 4색 팔레트 linear 변환. grassMesh·flowerMesh noReskin(커스텀 TSL 인스턴싱 — 재질 교체 금지). rocks.name 추가
+- `p8` — 전면 재작성: reskin(재질 신원 MAT_PAL > 이름 NAME_PAL/PREFIX > material.color 최근접 > 기본 stone) + ink/soft/inkDS 3종 툰 재질 + createInkPipeline → inkPipe. MAT_SKIP: 풀·잎카드(인스턴싱 보호)
+- `p9` — 렌더 호출 2곳 → inkPipe.render(). __shot 재설계: setAnimationLoop(null) 대신 window.__frozen(루프는 켠 채 시뮬레이션만 동결 — 낡은 RT 회피, STEP 1 실측 교훈) + __frameStats 기록
+- `p13` — GLB 로드 완료 훅: __reskinGltf(obj) + __addAnimalAnchor(obj)
+
+### 규명된 함정 (중요)
+
+- **three `Info.reset()`이 `render.calls`를 지우지 않음**(r187 소스 확인 — drawCalls/frameCalls/triangles만 클리어). `render.calls`는 "런치 이후 누적" 값. `.calls`를 읽으면 프레임와 무관하게 계속 커지는 "누적 환상"(측정값 41→585). **`render.drawCalls`(프레임값)를 읽어야 함.** STEP 0 증상 #7(HUD "batch: 177")의 근본 원인 것도 동일 — p2 HUD도 drawCalls로 수정.
+- p8 MAT_PAL이 블록 스코프 재질(rollMat/reflMat/fenderMat/lensMat)을 참조하면 로드 시 ReferenceError — 최상위 const만 신원 맵에 넣고 나머지는 이름 맵(bike_bedroll 등)으로.
+- 지형·잎·꽃의 원본 고채도 색(0x55813A S=0.55, 잎 0.60~0.62, 꽃 0.86)이 satP90을 밀올림 — 팔레트 리컬러로 해결(아래 검증).
+
+### 검증 (완료 조건)
+
+- capture chk: IK/리본/발/손 PASS · draws 92 ≤150 PASS · turn lean 0.186 FAIL(STEP 1 기준선부터 예상 — STEP 6 범위)
+- metrics 6샷(hero/side/face/back/turn/idle) **5개 지표 전부 PASS**. 첫 시도 turn satP90 0.625(목표 ≤0.62) FAIL → 원인 추적(고채도 픽셀 마스크): 지형 잔디 + 나무 수관(잎카드) + 꽃 → 3종 팔레트 리컬러 후 전부 PASS
+- VLM check: **outline yes 100% / flat yes 100% / neon no 100% PASS** + spike no·grid no·noise no·read yes·limbs·hands·order·contact·knee·float·lean PASS
+  - face FAIL(67%): 알려진 VLM full-frame 오판(calib DROP 항목 — STEP 2에서 크롭 검증으로 정답 확인됨: ref/face.png 눈 두 개)
+  - grass FAIL(100%): "풀이 바퀴 높이보다 높다" — 기존 미학 이슈(STEP 4 완료 조건 아님) → STEP 7 세계 디테일에서 잔디 높이 재검토
+- pair(step3/back vs latest/back vs ref/back): **IMPROVED 4:0** — "Y(latest)는 REF와 동일하게 명확한 외곽선 + 단순 면 표현의 flat-shading"
+
+### 변경 파일
+
+- `_dev/parts/p0.html`(신규), `p2`, `p3`, `p4`, `p8`, `p9`, `p13`, `_dev/build.mjs`, `index.html`(재빌드 186KB — 문법 검사 OK)
+
+## 사용자 요청 기능 (2026-12-27 추가 — STEP 4와 동일 세션)
+
+사용자 보고(r3.png) + 요청 사항 반영:
+
+- **갇힘 버그 수정**: 특정 지점에서 전진·후진 모두 불가(r3.png: 덤불 사이 저지대). 원인 — 지형 검사(`getHeight<1.15` 물/저지대 또는 `|grade|>0.52` 급경사)에서 포켓에 갇히면 speed가 반발×-0.18만으로 제로 수렴. 수정 — 1.2초 갇힘 누적 시 0.9초간 지형 검사 우회(탈출). 프로브 검증: 바다(0,700) 텔레포트 후 W 유지 → 12초 만에 2.3m 이동(수정 전: 0m 고정)
+- **Space 역할 확인**: Space = 크루즈(전진 대체키, W와 동일 축). "아무 동작 안 함"은 갇힘 버그와 동반 현상으로 판단 — 갇힘 수정 후 정상 동작. 힌트 텍스트는 유지
+- **Shift 대시**: 최고속 9.8→14.5 m/s, 가속 6.4→7.8. 프로브: 시범 주행 6.61 m/s > 일반 종단속(≈5.0) 확인. 속도계 눈금 40→55 km/h
+- **BGM**: 절차적 합성(외부 파일 없음) — 느린 코드 패드(Fmaj7-Am7-Dm7-G, triangle, 느린 어택/릴리스) + 드문드문 펜타토닉 음표. 볼륨 목표: 주행 시 바람(0.015+sp×0.011)이 BGM보다 커서 "바람 소리가 묻히지 않을" 정도
+- **동물 근접 소리**: 용 포성(실시간 그룹 위치, 반경 120m)·오리 꽥(44마리 중 4마리 표본, 24m)·GLB 동물 8종(Chicken Cluck/Deer Bleat/Owl Hoot/Fox Yip/Bird Chirp/Seagull Gull/Bunny Squeak — p13 로드 훅). 거리 비례 볼륨 + 스테레오 팬(우측 벡터) + 앵커별 쿨다운. 전부 절차적 합성(추출/복제 없음)
+- **힌트 갱신**: p1 로고 힌트 + p12 키 바에 "Shift 대시" 추가
+
+### 검증
+
+- 오디오 프로브: AudioSys.started=true, 콘솔 에러 0
+- selftest: allPass(조향/이동/바퀴/카메라 — 물리 회귀 없음, STEP 3 기준값과 동일)
+- CJK 유출 스캔: 전 part + NOTES 클린(사용자 지시: 언어 혼용 검토)
+
+
+---
+
+## r4 수정 + 바다 파도 (2026-12-27, 2라운드)
+
+### 사용자 보고 (shot/r4.png)
+- 바닷가 절벽길에서 자전거가 전진·후진 모두 불가 (속도 0). r3와 동일 증상 — 이전 탈출 로직(1.2초 갇힘 → 0.9초 검사 우회)이 작동하지 않음.
+
+### 근본 원인 (함수 3겹)
+1. **stuckT 리셋 함정**: 막혔을 때 반발(-0.18)이 속도를 음수로 뒤집어 → 전방 검사점이 뒤쪽 유효역에 놓임 → 매 프레임 "막히지 않음"으로 처리 → stuckT 리셋 → 탈출이 발동하지 않음.
+2. **프로브 측정 함정**: 헤드리스 SwiftShader가 약 0.7fps로 돌고 dt 클램프(0.05초) 때문에 시뮬 시간이 실시간의 약 1/28로 흐름 → 9초 프로브가 시뮬 0.3초에 불과 → 탈출 조건(1.0초)이 발동할 기회를 얻지 못함. 이전 "수정 검증" 결과(12초에 2.3m 이동)는 심해(뒤도 물 → stuckT 무조건 축적)에서의 우연한 측정.
+3. **탈출 방향 부재**: 예전 로직은 검사만 우회하고 현재 진행 방향으로 감 — 절벽 앞에서는 바다를 향해 계속 박기만 함.
+
+### 수정 (p6 updateRider)
+- **속도 기반 갇힘 감지**: 입력(W/S)이 있는데 |speed| < 1.0이면 stuckT 축적 — 전·후 미끄름과 무관. 1.0초 연속이면 탈출 개시.
+- **탈출 이동 전담**: 1.4초 동안 반발·취소 없이 — findGroundDir(8방향 × 3.5m/8m 2링: h ≥ 1.3, 방향 기울기 ≤ 0.45, 가깝고 평탄한 곳 우선)로 자동 조향 + 고정속도 2.6 m/s로 지형 검사를 우회하고 돌파.
+- **프로브 훅**: __getHeight(지형 높이), __keys(키 상태), __stuckDiag(갇힘 상태), __simStep(n, dt)(렌더 독립 물리 배속).
+
+### 검증 (probe_coast.mjs — 배속 프로브)
+- **해안 × 6각도** (해안선 6m 육지 측, 바다를 향하게, W 15초 시뮬): 변위 20.4~32.1m, 착지 고도 5.0~7.3m, 탈출 후 약 3 m/s 정상 주행 복귀 — **6/6 PASS**.
+- **심해** ((0, 700)에서 섬 방향): 14.6m 이동(정지 아님) PASS.
+- **내륙 회귀** (스폰 지점): 21.3m / 5.05 m/s — 정상 주행 온전 PASS.
+- **조향 회귀**: A +2.96 / D −3.05 rad — 대칭 PASS.
+- **교훈**: 헤드리스 프로브는 반드시 __simStep 배속을 쓸 것. fps에 달린 실시간 대기는 신뢰할 수 없음.
+
+### 바다 파도 (p3 — 사용자 요청: "바다가 그냥 단색")
+- 리스킨이 바다를 공유 soft 재질로 평탄화하고 있었음 → toonMaterial(ink: 0) 전용 seaMat + noReskin 신설.
+- **파도**: 사선 2성분 사인 높이장(λ≈190m 진폭 1.25 + λ≈85m 진폭 0.5) positionNode 변위 + 해석적 기울기 노멀 밴드(−6.0) — 256×256 셀(6000m 평면, 셀 23.4m).
+- **색**: 물마루 sea / 물바닥 seaDeep 2톤 + 물마루 거품(파고 ≥ 0.10 흰 거품) + **해안 거품**(수심 3m 이내 흰색 띠, 파동과 함께 맥동) — 사선 혼합으로 동결 phase(t=0)에서도 축정렬 격자 대신 물마루가 흩어져 보임.
+- TEST_MODE는 TSL time을 동결(p9:20) → 캡처 결정론 유지. 바다색 채도 0.34~0.42 → 지표 안전.
+- 정지 이미지 비전 평가: 밴드·거품 존재, 화풍 조화 8/10. 정지 이미지는 동작을 과소평가 — 게임에서는 파도가 이동하고 거품이 흐름.
+
+### 재검증 (전체 하네스)
+- **capture chk 6/6 PASS** — turn lean도 이번엔 >0.2 통과(이전 0.186 — fps 의존 settle 프레임 수에 따른 변이, 회귀 아님).
+- **metrics 6샷 전부 PASS** — satP90 0.413, detail 0.015~0.016, colors90 11, dark 0.000.
+- **VLM check**: outline/flat/neon/noise/grid/spike/read/limbs/hands/lean/float/order/grass/knee PASS. face FAIL(알려진 full-frame 오판), contact FAIL(VLM 자기모순 투표 — 숫자 발-페달 거리 chk PASS가 우선).
+- **업로드 전 언어 혼용 스캔**: 구형 개발 스크립트 4종(cape_vis2, gltf_bones, probe_rider2, hero_diff_map) 주석의 한자 오염 5건을 한글로 교체 — 스캐너: git 추적 텍스트 파일 × 언어별 문자 집합 교차 검사.
+
+### 파일
+- 수정: p3(바다 파도), p6(탈출 재작성 + 프로브 훅), index.html(빌드)
+- 신설: _dev/parts/p0.html(palette+style 이식), elderia_ref/tools/probe_coast.mjs(해안 회귀 프로브)
+- 근거: shot/r3.png, shot/r4.png (사용자 보고 버그 스크린샷)

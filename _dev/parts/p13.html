@@ -48,6 +48,8 @@ for (const pl of GLTF_PLACEMENTS){
       }
     });
     scene.add(obj);
+    if (window.__reskinGltf) window.__reskinGltf(obj);   // STEP 4: GLB 비동기 로드 완료 시 리스킨
+    if (window.__addAnimalAnchor) window.__addAnimalAnchor(obj);   // 동물 소리 앵커 등록
     gltfLoaded++;
     const box = new THREE.Box3().setFromObject(obj);
     const size = box.getSize(new THREE.Vector3());

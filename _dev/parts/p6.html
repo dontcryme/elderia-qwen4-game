@@ -400,7 +400,7 @@ function setLimb(mesh, from, to){
   mesh.scale.set(1, len, 1);
 }
 function pedalPos(side, th, out){
-  // 크랭크 그룹 rotation.z = -th: 로컬 (0, -s·R, s·lat) → R_z(-th) 스윕 (XY 평면, 전진 시 아래在后面)
+  // 크랭크 그룹 rotation.z = -th: 로컬 (0, -s·R, s·lat) → R_z(-th) 스윕 (XY 평면, 전진 시 뒤쪽 아래로)
   const s = side === 'R' ? 1 : -1;
   out.set(J.bb[0] - s*Math.sin(th)*CRANK_R, J.bb[1] - s*Math.cos(th)*CRANK_R, s*CRANK_LAT);
   return out;
@@ -707,13 +707,40 @@ const rider = {
   heading: Math.PI, speed: 0, steer: 0, lean: 0, crank: 0, wheelRot: 0, pitch: 0,
 };
 rider.pos.y = getHeight(rider.pos.x, rider.pos.z);
+window.__rider = rider;   // 테스트/진단 훅 (헤드리스 프로브가 위치·속도 확인용)
 const keys = {};
 window.addEventListener('keydown', e => { keys[e.code] = true; });
 window.addEventListener('keyup',   e => { keys[e.code] = false; });
 
 /* ---- 물리 (가이드 1.1 준용: +Z 전방, A=왼쪽=+1) ---- */
+let stuckT = 0, escapeT = 0, escapeAng = null;   // 갇힘 탈출: 저지대/급경사 포켓에서 전진·후진 막힘 (r3/r4) — 방향 탐색 자동 탈출
+
+// 최인접 유효 지면 방향: 8방향 × 2링(3.5m/8m) — h≥1.3 이고 방향 기울기 ≤0.45, 가깝고 평탄한 곳 우선
+function findGroundDir(){
+  for (const dist of [3.5, 8]){
+    let best = null;
+    for (let k = 0; k < 8; k++){
+      const ang = rider.heading + k * Math.PI/4;
+      const sx = Math.sin(ang), sz = Math.cos(ang);
+      const px = rider.pos.x + sx*dist, pz = rider.pos.z + sz*dist;
+      if (getHeight(px, pz) < 1.3) continue;
+      const g = Math.abs((getHeight(px + sx*0.6, pz + sz*0.6) - getHeight(px - sx*0.6, pz - sz*0.6)) / 1.2);
+      if (g > 0.45) continue;
+      const score = dist + g*6;
+      if (!best || score < best.score) best = { ang, score };
+    }
+    if (best) return best.ang;
+  }
+  return null;
+}
+window.__getHeight = getHeight;   // 프로브 훅: 해안 갇힘 검증용 지형 높이 질의
+window.__keys = keys;             // 프로브 훅: 키 상태 (W 인식 여부 진단)
+window.__stuckDiag = () => ({ stuckT: +stuckT.toFixed(2), escapeT: +escapeT.toFixed(2), ang: escapeAng, spd: +rider.speed.toFixed(2) });
+window.__simStep = (n, dtStep = 1/60) => { for (let i = 0; i < n; i++) updateRider(dtStep); };   // 프로브 훅: 물리 배속 진행 (렌더 독립·결정론)
 function updateRider(dt){
-  const fwd = (keys.KeyW || keys.ArrowUp || keys.Space) ? 1 : 0;   // Space 크루즈
+  const sprint = !!(keys.ShiftLeft || keys.ShiftRight);   // Shift 대시 (사용자 요청)
+  const maxV = sprint ? 14.5 : 9.8;
+  const fwd = (keys.KeyW || keys.ArrowUp || keys.Space) ? 1 : 0;   // Space 크루즈 (= 전진 대체키)
   const brk = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
   const steerIn = ((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0);
   const fx = Math.sin(rider.heading), fz = Math.cos(rider.heading);
@@ -722,20 +749,44 @@ function updateRider(dt){
                - getHeight(rider.pos.x - fx*0.6, rider.pos.z - fz*0.6)) / 1.2;
 
   let acc = 0;
-  if (fwd) acc += 6.4 * (1 - clamp(rider.speed/9.8, 0, 1));
+  if (fwd) acc += (sprint ? 7.8 : 6.4) * (1 - clamp(rider.speed/maxV, 0, 1));
   if (brk) acc -= (rider.speed > 0.2 ? 6.8 : 2.0);
   acc -= 0.62 * rider.speed;                    // 공기저항
   acc -= grade * 9.8 * 0.5;                     // 경사 중력
   if (!isRoad(rider.pos.x, rider.pos.z)) acc -= 1.8 * Math.sign(rider.speed);  // 잔디 마찰
   rider.speed += acc * dt;
   if (!fwd && !brk && Math.abs(rider.speed) < 0.15) rider.speed = 0;
-  rider.speed = clamp(rider.speed, -1.4, 9.8);
+  rider.speed = clamp(rider.speed, -1.4, maxV);
 
-  const nx = rider.pos.x + fx*rider.speed*dt, nz = rider.pos.z + fz*rider.speed*dt;
-  if (getHeight(nx, nz) < 1.15 || Math.abs(grade) > 0.52){
-    rider.speed *= -0.18;                       // 물/급경사 반발
+  // 갇힘 감지(r4 교훈): 입력이 있는데 속도가 안 오르면 — 전·후 미끄름과 무관하게 카운트.
+  // 예전 함정 1: 뒤쪽 유효 구역 미끄름이 stuckT를 리셋 → 탈출 미발동.
+  // 예전 함정 2: 반발(-0.18)이 속도를 반전 → 전방 검사점이 뒤쪽 유효역이 되어 탈출이 프레임마다 취소.
+  // 정석: 탈출 중에는 반발·취소 없이 escapeT가 이동을 전담한다.
+  if (fwd || brk){
+    if (Math.abs(rider.speed) < 1.0) stuckT += dt; else stuckT = Math.max(0, stuckT - dt*2);
+  } else stuckT = 0;
+  if (stuckT > 1.0 && escapeT <= 0){ escapeT = 1.4; escapeAng = findGroundDir(); stuckT = 0; }
+
+  if (escapeT > 0){
+    // 탈출: 지형 검사·반발 우회 — escapeAng 자동 조향 + 고정속도 2.6 m/s 전진
+    escapeT -= dt;
+    if (escapeAng !== null){
+      let dA = escapeAng - rider.heading;
+      while (dA >  Math.PI) dA -= 2*Math.PI;
+      while (dA < -Math.PI) dA += 2*Math.PI;
+      rider.heading += clamp(dA, -3.4*dt, 3.4*dt);   // 탈출 방향 자동 조향
+    }
+    rider.speed = 2.6;
+    rider.pos.x += Math.sin(rider.heading)*rider.speed*dt;
+    rider.pos.z += Math.cos(rider.heading)*rider.speed*dt;
+    if (escapeT <= 0) escapeAng = null;
   } else {
-    rider.pos.x = nx; rider.pos.z = nz;
+    const nx = rider.pos.x + fx*rider.speed*dt, nz = rider.pos.z + fz*rider.speed*dt;
+    if (getHeight(nx, nz) < 1.15 || Math.abs(grade) > 0.52){
+      rider.speed *= -0.18;                            // 물/급경사 반발
+    } else {
+      rider.pos.x = nx; rider.pos.z = nz;
+    }
   }
 
   rider.steer = lerp(rider.steer, steerIn*0.44, 1 - Math.exp(-7*dt));
@@ -768,7 +819,7 @@ function updateRider(dt){
   if (riderHead) riderHead.rotation.y = lerp(riderHead.rotation.y, rider.steer*0.55, 1 - Math.exp(-5*dt));
   updateLegs();
   updateArms();
-  uSpeed.value = clamp(Math.abs(rider.speed)/9.8, 0, 1);
+  uSpeed.value = clamp(Math.abs(rider.speed)/maxV, 0, 1);
   uBikePos.value.set(rider.pos.x, rider.pos.y, rider.pos.z);
   uBikeOn.value = 1;
 }

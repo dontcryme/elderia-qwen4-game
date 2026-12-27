@@ -27,7 +27,7 @@ const proj = await page.evaluate(`(() => {
 })()`);
 console.log('PROJ:', JSON.stringify(proj));
 
-// 2) 지오메트리를Known位置的 박스로 교체 → 렌더되는지
+// 2) 지오메트리를 알려진 위치의 박스로 교체 → 렌더되는지
 await page.evaluate(`(() => {
   const D = window.__DBG;
   const m = D.scene.getObjectByName('rider_cape');

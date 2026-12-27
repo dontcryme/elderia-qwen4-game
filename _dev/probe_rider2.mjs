@@ -36,7 +36,7 @@ const out = await page.evaluate(`(() => {
   const hd = D.rider ? null : null;
   const handR = wp('rider_hand_R'), handL = wp('rider_hand_L');
   // 그립 메시는 스팀 그룹 안에 있음 — 월드 위치는 bikeModel 로컬로 알 수 없으므로
-  // 손 위치와 앞휠/헤드 영역 비교로 대체: 스팀 그룹回转 확인
+  // 손 위치와 앞휠/헤드 영역 비교로 대체: 스팀 그룹 회전 확인
   const steer = S.getObjectByName('bike_steer');
   // 망토 입자: 라이더 기준 분포
   const cape = S.getObjectByName('rider_cape');

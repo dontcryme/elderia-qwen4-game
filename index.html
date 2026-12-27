@@ -45,7 +45,7 @@
 <div id="app"></div>
 <div id="loading"><h1>ELDERIA</h1><p>판타지 섬을 자전거로 한 바퀴</p><div id="bar"><div id="barfill"></div></div><div id="step">준비 중…</div></div>
 <div id="title" class="fade"><h1>ELDERIA</h1><p>바람이 불던 판타지 세계 · 한 바퀴 돌며 구경하기</p></div>
-<div id="hint">클릭해서 출발 &nbsp;·&nbsp; W 페달 / A D 조향 / S 브레이크 / Space 크루즈 / V 시네마 &nbsp;·&nbsp; 좌클릭 드래그 — 둘러보기</div>
+<div id="hint">클릭해서 출발 &nbsp;·&nbsp; W 페달 / A D 조향 / S 브레이크 / Space 크루즈 / Shift 대시 / V 시네마 &nbsp;·&nbsp; 좌클릭 드래그 — 둘러보기</div>
 <div id="hud"></div>
 <div id="error"></div>
 <script type="module">
@@ -314,8 +314,144 @@ async function bakeDataTextures(){
 const worldToTex = (x, z) => vec2(
   x.div(WORLD).add(0.5), z.div(WORLD).add(0.5)
 );
+/* ================= 0b. PALETTE & STYLE (STEP 4 — 가이드 §7 src/palette.js + src/style.js 이식) =================
+ * 색은 전부 여기서만 정한다. 16x16 텍스처 1장 = 게임 전체 색.
+ * paint()/paintIndexed(): 지오메트리의 UV를 팔레트 한 칸으로 베이크 → merge 가능 + mrtNode ID 소스.
+ *   paintIndexed = paint의 인덱스 보존 판(게임 reskin용: cape Verlet 인덱스·지형 정점 수·스킨 속성 보존).
+ * toonMaterial(): 3톤 램프 + MRT 잉크 데이터(ink=0이면 외곽선 제외 — 하늘·풀·구름·바다).
+ * createInkPipeline(): 화면공간 잉크 외곽선 (흔들림 + 원경 페이드 + 2차 미분 가짜선 제거).
+ * setupLook(): NoToneMapping + 하늘색 배경 + 태양/반구광 (기존 조명 대체).
+ * 단일 모듈 조립(build.mjs)이므로 export 없음 — p1의 THREE import가 호이스트되어 사용 가능.
+ */
+import { mrt, output, normalView, screenSize, smoothstep, max, abs, dot, mix, floor, perspectiveDepthToViewZ } from 'three/tsl';
+
+const COLORS = {
+  sky: '#8fc4bf', skyBlob: '#a3d0c8', cloud: '#f4f5ef', sea: '#6fa9a8', seaDeep: '#578f95', foam: '#dcebe4',
+  grass: '#7f9c62', grassDark: '#64834f', grassLight: '#9bb071', path: '#c9b590', pathDark: '#b39d79',
+  leafA: '#5f8a5a', leafB: '#77a062', leafC: '#4c7350', trunk: '#7b6552',
+  stone: '#b3b2a2', stoneDark: '#8f9186', stoneLight: '#cbc8b5', roof: '#56708c', wood: '#8a6a4e', dark: '#3a4348',
+  skin: '#e8bf9d', hair: '#4b3a35', shirt: '#ece7d8', pants: '#4a5d7a', shoe: '#6b4636', hat: '#d3a55c', red: '#c4574b',
+  bike: '#3f8f98', tire: '#45474a', metal: '#c3c9c6', bag: '#935f40',
+};
+const PAL_N = 16, palNames = Object.keys(COLORS);
+
+function makePaletteTexture() {
+  const data = new Uint8Array(PAL_N * PAL_N * 4).fill(255);
+  palNames.forEach((n, i) => {
+    const h = parseInt(COLORS[n].slice(1), 16);
+    data.set([h >> 16, (h >> 8) & 255, h & 255, 255], i * 4);
+  });
+  const t = new THREE.DataTexture(data, PAL_N, PAL_N);
+  t.colorSpace = THREE.SRGBColorSpace;            // 빠뜨리면 색이 뜬다
+  t.magFilter = t.minFilter = THREE.NearestFilter; // Linear면 옆 칸 색이 샌다
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
+}
+
+// 지오메트리의 UV를 팔레트 한 칸으로 모은다. 이후 mergeGeometries로 합칠 수 있다.
+function paint(geo, name) {
+  const i = palNames.indexOf(name);
+  if (i < 0) throw new Error(`palette에 없는 색: ${name}`);
+  if (geo.index) geo = geo.toNonIndexed();
+  const n = geo.attributes.position.count, uv = new Float32Array(n * 2);
+  for (let k = 0; k < n; k++) { uv[k * 2] = (i % PAL_N + .5) / PAL_N; uv[k * 2 + 1] = (Math.floor(i / PAL_N) + .5) / PAL_N; }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  for (const a of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(a)) geo.deleteAttribute(a);
+  return geo;
+}
+
+// 인덱스/속성 보존 판 (reskin용): uv만 베이크 — toNonIndexed·속성삭제 안 함
+function paintIndexed(geo, name) {
+  const i = palNames.indexOf(name);
+  if (i < 0) throw new Error(`palette에 없는 색: ${name}`);
+  const n = geo.attributes.position.count, uv = new Float32Array(n * 2);
+  for (let k = 0; k < n; k++) { uv[k * 2] = (i % PAL_N + .5) / PAL_N; uv[k * 2 + 1] = (Math.floor(i / PAL_N) + .5) / PAL_N; }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+// 재질.color이 있는 미지정 객체 폴백: sRGB RGB 거리 최저 팔레트 색
+const _palRGB = palNames.map((n) => { const h = parseInt(COLORS[n].slice(1), 16); return [(h >> 16) & 255, (h >> 8) & 255, h & 255]; });
+function nearestPal(c) {
+  const h = parseInt(c.getHexString(), 16);
+  const r = (h >> 16) & 255, g = (h >> 8) & 255, b = h & 255;
+  let best = palNames[0], bd = Infinity;
+  for (let i = 0; i < palNames.length; i++) {
+    const [pr, pg, pb] = _palRGB[i];
+    const d = (r - pr) * (r - pr) + (g - pg) * (g - pg) + (b - pb) * (b - pb);
+    if (d < bd) { bd = d; best = palNames[i]; }
+  }
+  return best;
+}
+
+const ramp = new THREE.DataTexture(new Uint8Array([150, 205, 255]), 3, 1, THREE.RedFormat); // 3톤. 가장 어두운 값도 150: 검게 죽지 않게
+ramp.minFilter = ramp.magFilter = THREE.NearestFilter; ramp.needsUpdate = true;
+const palette = makePaletteTexture();
+
+// ink: 0이면 외곽선 제외(하늘, 풀, 구름). 팔레트 칸 번호가 곧 ID라서 색이 바뀌는 경계에도 선이 생긴다.
+function toonMaterial({ ink = 1, map = palette, side = THREE.FrontSide } = {}) {
+  const m = new THREE.MeshToonNodeMaterial({ map, gradientMap: ramp, side });
+  const cell = floor(uv().mul(16));
+  const id = fract(cell.x.mul(.137).add(cell.y.mul(.311)).add(.05));
+  m.mrtNode = mrt({ inkData: vec4(normalView.mul(.5).add(.5), id.mul(.9).add(.1).mul(ink)) });
+  return m;
+}
+
+function createInkPipeline(renderer, scene, camera) {
+  const p = {
+    thickness: uniform(1.25),      // 화면 px
+    wobble: uniform(.9),           // 손그림 흔들림 px
+    fadeStart: uniform(45), fadeEnd: uniform(140), // 먼 선은 옅게: 원경 노이즈 방지
+    color: uniform(new THREE.Color('#33424a')),    // 순검정 금지
+    strength: uniform(.92),
+  };
+  const scenePass = pass(scene, camera);
+  scenePass.setMRT(mrt({ output, inkData: vec4(.5, .5, 1, 0) }));
+  const colorTex = scenePass.getTextureNode('output');
+  const inkTex = scenePass.getTextureNode('inkData');
+  const depthTex = scenePass.getTextureNode('depth');
+  const near = uniform(camera.near), far = uniform(camera.far);
+  const viewDist = (c) => perspectiveDepthToViewZ(depthTex.sample(c).r, near, far).negate();
+
+  const px = vec2(1).div(screenSize);
+  const st = uv();
+  const w = vec2(sin(st.y.mul(61).add(sin(st.x.mul(23)).mul(2))), sin(st.x.mul(67).add(sin(st.y.mul(19)).mul(2)))).mul(p.wobble).mul(px);
+  const c0 = st.add(w), o = px.mul(p.thickness);
+  const taps = [vec2(1, 1), vec2(-1, -1), vec2(-1, 1), vec2(1, -1)].map((d) => c0.add(d.mul(o)));
+
+  const dc = viewDist(c0), ic = inkTex.sample(c0);
+  const [d1, d2, d3, d4] = taps.map(viewDist);
+  const [i1, i2, i3, i4] = taps.map((t) => inkTex.sample(t));
+  // 2차 미분: 비스듬한 바닥에서 1차 미분이 내는 가짜 선을 없앤다
+  const depthEdge = smoothstep(.02, .06, max(abs(d1.add(d2).sub(dc.mul(2))), abs(d3.add(d4).sub(dc.mul(2)))).div(dc));
+  const nd = (a, b) => float(1).sub(dot(a.xyz.mul(2).sub(1), b.xyz.mul(2).sub(1)));
+  const normalEdge = smoothstep(.35, .7, max(nd(i1, i2), nd(i3, i4)));
+  const idEdge = smoothstep(.01, .03, max(abs(i1.a.sub(i2.a)), abs(i3.a.sub(i4.a))));
+  // ink=0 재질이 하나라도 섞인 곳: 선이 있는 물체의 실루엣만 남기고 나머지는 버린다
+  const anyInk = smoothstep(.02, .06, max(ic.a, max(max(i1.a, i2.a), max(i3.a, i4.a))));
+  const nearest = d1.min(d2).min(d3).min(d4);
+  const fade = float(1).sub(smoothstep(p.fadeStart, p.fadeEnd, nearest));
+  const edge = max(depthEdge, max(normalEdge, idEdge)).mul(anyInk).mul(fade).mul(p.strength);
+
+  const pipe = new (THREE.RenderPipeline || THREE.PostProcessing)(renderer); /* r183에서 이름 변경 */
+  pipe.outputNode = vec4(mix(colorTex.rgb, vec3(p.color), edge), 1);
+  return { pipe, params: p, updateCamera() { near.value = camera.near; far.value = camera.far; } };
+}
+
+function setupLook(renderer, scene) {
+  renderer.toneMapping = THREE.NoToneMapping;     // ACES/AgX는 팔레트 색을 바꾼다
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = true;
+  scene.background = new THREE.Color(COLORS.sky);
+  const sun = new THREE.DirectionalLight('#fff3dc', 2.0);
+  sun.position.set(-14, 22, 12); sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048); sun.shadow.normalBias = .04;
+  Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 28, bottom: -28, near: 1, far: 80 });
+  scene.add(sun, sun.target, new THREE.HemisphereLight('#dcefee', '#b9bfa0', 1.25)); // 그림자 속도 중간톤 유지
+  return sun;
+}
 /* ================= 2. RENDERER & HUD ================= */
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 
 const renderer = new THREE.WebGPURenderer({ antialias: true });
 await renderer.init();
@@ -324,9 +460,7 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = !URLP.get('noshadow');
 renderer.info.autoReset = false;               // P4-0: 프레임별 수동 reset (p9)   // ?noshadow=1 진단용
 renderer.shadowMap.type = THREE.PCFShadowMap;   // r187에서 PCFSoft 제거됨
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.82;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
+// STEP 4: 톤매핑·색공간·배경·조명은 setupLook(p0)이 설정 — NoToneMapping + SRGB
 document.getElementById('app').appendChild(renderer.domElement);
 
 const isWebGPU = !!(renderer.backend && renderer.backend.isWebGPUBackend === true);
@@ -335,7 +469,7 @@ console.log('[ELDERIA] backend:', window.__BACKEND, '| preset:', Q.name, '| seed
 
 /* ---- scene · fog · camera ---- */
 const scene = new THREE.Scene();
-const FOG_COLOR = new THREE.Color(0xDCBF98);   // 골든아워 지평선 haze — 하늘과 일치적으로 튜닝
+const FOG_COLOR = new THREE.Color(COLORS.sky);   // STEP 4: 안개색 = 팔레트 하늘(평탄 배경과 일치)
 scene.fog = new THREE.Fog(FOG_COLOR, 500, 3200);
 const camera = new THREE.PerspectiveCamera(58, innerWidth/innerHeight, 0.1, 6200);
 camera.position.set(335, 96, 0);
@@ -343,16 +477,16 @@ camera.position.set(335, 96, 0);
 /* ---- HUD ---- */
 const hudEl = document.getElementById('hud');
 let hudAcc = 0, hudFrames = 0, hudFps = 0;
-const _inf = () => (renderer.info && renderer.info.render) ? renderer.info.render : { calls: 0, triangles: 0 };
+const _inf = () => (renderer.info && renderer.info.render) ? renderer.info.render : { drawCalls: 0, triangles: 0 };
 function updateHUD(dt, extra){
   hudFrames++; hudAcc += dt;
   if (hudAcc >= 0.5){
     hudFps = Math.round(hudFrames/hudAcc); hudFrames = 0; hudAcc = 0;
     const inf = _inf();
-    window.__FPS = hudFps; window.__DRAWS = inf.calls; window.__TRIS = inf.triangles;
+    window.__FPS = hudFps; window.__DRAWS = inf.drawCalls; window.__TRIS = inf.triangles;
     hudEl.textContent =
       `${window.__BACKEND} · ${Q.name}${extra || ''}\n` +
-      `${hudFps} fps · ${inf.calls} draws`;
+      `${hudFps} fps · ${inf.drawCalls} draws`;
   }
 }
 
@@ -362,74 +496,13 @@ const SUN_DIR = new THREE.Vector3(
   Math.sin(SUN_AZ)*Math.cos(SUN_EL), Math.sin(SUN_EL), Math.cos(SUN_AZ)*Math.cos(SUN_EL)
 ).normalize();
 
-const sky = new SkyMesh();
-sky.scale.setScalar(3000);
-sky.turbidity.value = 3.8;
-sky.rayleigh.value = 2.4;
-sky.mieCoefficient.value = 0.0012;
-sky.mieDirectionalG.value = 0.58;
-sky.cloudScale.value = 0.0022;
-sky.cloudSpeed.value = 0.000013;
-sky.cloudCoverage.value = 0.42;
-sky.cloudDensity.value = 0.55;
-sky.cloudElevation.value = 0.42;
-sky.sunPosition.value.copy(SUN_DIR).multiplyScalar(450000);
-sky.material.fog = false;   // 하늘은 안개 영향 제외 (지평선 색은 FOG_COLOR로 일치)
-// SkyMesh 출력 스케일 보정: 물리 대기 산란 값이 노출 대비 너무 밝아(ACES 클리핑) 스케일다운
-sky.material.colorNode = sky.material.colorNode.mul(0.22);
-sky.showSunDisc.value = 0;  // 원반 대신 산란 글로우만 (블룸blob 방지)
-scene.add(sky);
+/* STEP 4: 대기 산란 하늘 제거 — 평탄 배경(setupLook scene.background = 팔레트 sky).
+ * 구름 blob은 STEP 7에서 참조(world.js) 스타일로 추가 예정. SUN_DIR은 섀도 포커스/풀 역광에 계속 사용. */
 
-/* ---- 환경광: 하늘만 담은 씬을 PMREM으로 구워 scene.environment (실패 시 그라디언트 폴백) ---- */
-{
-  let baked = false;
-  try {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    const skyEnv = new SkyMesh();
-    skyEnv.scale.setScalar(800);
-    skyEnv.turbidity.value = sky.turbidity.value;
-    skyEnv.rayleigh.value = sky.rayleigh.value;
-    skyEnv.mieCoefficient.value = sky.mieCoefficient.value;
-    skyEnv.mieDirectionalG.value = sky.mieDirectionalG.value;
-    skyEnv.cloudCoverage.value = sky.cloudCoverage.value;
-    skyEnv.cloudDensity.value = sky.cloudDensity.value;
-    skyEnv.cloudElevation.value = sky.cloudElevation.value;
-    skyEnv.sunPosition.value.copy(sky.sunPosition.value);
-    skyEnv.showSunDisc.value = 0;
-    envScene.add(skyEnv);
-    const rt = pmrem.fromScene(envScene, 0, 1, 2000);
-    scene.environment = rt.texture;
-    if ('environmentIntensity' in scene) scene.environmentIntensity = 0.55;
-    pmrem.dispose();
-    baked = true;
-    console.log('[ELDERIA] PMREM env baked from SkyMesh');
-  } catch (e){
-    console.warn('[ELDERIA] PMREM bake failed → gradient env fallback:', e && e.message);
-  }
-  if (!baked){
-    try {
-      const ec = document.createElement('canvas'); ec.width = 128; ec.height = 64;
-      const eg = ec.getContext('2d');
-      const grad = eg.createLinearGradient(0, 0, 0, 64);
-      grad.addColorStop(0.00, '#3f74c8'); grad.addColorStop(0.42, '#a9cdf0');
-      grad.addColorStop(0.52, '#f4d9b0'); grad.addColorStop(0.60, '#c9b183');
-      grad.addColorStop(1.00, '#4a5c30');
-      eg.fillStyle = grad; eg.fillRect(0, 0, 128, 64);
-      const envTex = new THREE.CanvasTexture(ec);
-      envTex.mapping = THREE.EquirectangularReflectionMapping;
-      envTex.colorSpace = THREE.SRGBColorSpace;
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromEquirectangular(envTex).texture;
-      if ('environmentIntensity' in scene) scene.environmentIntensity = 0.75;
-      envTex.dispose(); pmrem.dispose();
-    } catch (e2){ console.warn('[ELDERIA] env fallback failed too:', e2 && e2.message); }
-  }
-}
+/* STEP 4: PMREM 환경광 제거 — 툰 재질은 환경맵 미사용 */
 
-/* ---- 태양광 (그림자 카메라는 포커스Points 주변으로 이동) ---- */
-const sun = new THREE.DirectionalLight(0xFFD9A4, 3.6);
-sun.castShadow = true;
+/* ---- STEP 4: 조명 = setupLook(태양+반구광, NoToneMapping) — 섀도 카메라/바이어스는 게임 값 유지 ---- */
+const sun = setupLook(renderer, scene);
 sun.shadow.mapSize.set(Q.shadow, Q.shadow);
 {
   const sc = sun.shadow.camera;
@@ -439,7 +512,7 @@ sun.shadow.mapSize.set(Q.shadow, Q.shadow);
 }
 sun.shadow.bias = -0.00025;
 sun.shadow.normalBias = 0.25;   // 저각도 섀도 acne 방지 + 접지 그림자 균형
-scene.add(sun, sun.target);
+renderer.shadowMap.enabled = !URLP.get('noshadow');   // setupLook 이후 ?noshadow=1 재적용
 // P4-6: 섀도 텍셀 스냅 — 라이트 스페이스(right/up) 기준으로 포커스를 스냅해 그림자 swim 방지
 const _sunRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), SUN_DIR).normalize();
 const _sunUp = new THREE.Vector3().crossVectors(SUN_DIR, _sunRight).normalize();
@@ -458,8 +531,7 @@ function updateSunFocus(fx, fz){
 }
 updateSunFocus(0, 0);
 
-const hemi = new THREE.HemisphereLight(0xCFE4FF, 0x6A7D4A, 0.26);
-scene.add(hemi);
+/* STEP 4: 반구광은 setupLook이 추가 (#dcefee/#b9bfa0, 1.25) */
 
 /* ---- 바람 상태 (잔디·잎·깃발 공용) ---- */
 const wind = { dir: new THREE.Vector3(1, 0, 0.35).normalize(), strength: 1, t: R(0, 100), angle: R(0, 6.28) };
@@ -505,7 +577,8 @@ terrainGeo.deleteAttribute('uv');
 }
 
 /* ---- 지형 TSL 재질: 높이+경사 블렌딩, 평탄 색면·거칠기, 도로 마스크 (STEP 3: 절차적 노이즈 제거) ---- */
-const terrainMat = new THREE.MeshStandardNodeMaterial();
+const terrainMat = toonMaterial({ ink: 0 });   // STEP 4: 툰 — zone colorNode(아래)가 색 결정
+terrainMat.map = null;                         // 팔레트 맵 off (colorNode zone 색 사용)
 {
   const uvcRoad = worldToTex(positionWorld.x, positionWorld.z);
   const roadTex = texture(rTex, uvcRoad);
@@ -521,78 +594,69 @@ const terrainMat = new THREE.MeshStandardNodeMaterial();
   const sM = S(33, 38, pW.y).mul(float(1).sub(S(0.42, 0.58, slope))); // 눈
 
   terrainMat.colorNode = Fn( () => {
-    const sandDry = color(0xDCC394), sandWet = color(0xA28A5C);
+    const sandDry = color(0xc9b590), sandWet = color(0xb39d79);   // STEP 4: 팔레트 path/pathDark
     let c = LP(sandWet, sandDry, S(0.1, 1.9, pW.y));            // 수선 경사만 (노이즈 없음)
-    c = LP(c, color(0x55813A), gM);                             // 잔디 단색면
-    c = LP(c, color(0x8A8378), rM);                             // 바위 단색면
-    c = LP(c, color(0xE9EDF0), sM);                             // 눈 단색면
+    c = LP(c, color(0x7f9c62), gM);                             // 잔디 단색면 (STEP 4: 팔레트 grass)
+    c = LP(c, color(0x8f9186), rM);                             // 바위 단색면 (STEP 4: 팔레트 stoneDark)
+    c = LP(c, color(0xf4f5ef), sM);                             // 눈 단색면 (STEP 4: 팔레트 cloud)
     // 도로: 다진 흙 단색 + 바퀴 자국(어둡고 매끈 — 구조 디테일이라 유지)
     const rut = CL(trackM.mul(1.25), 0, 1);
-    const rutted = color(0x9A7B52).mul(float(1).sub(rut.mul(0.24)));
+    const rutted = color(0xb39d79).mul(float(1).sub(rut.mul(0.24)));   // STEP 4: 도로 = 팔레트 pathDark
     const rm = CL(roadM.mul(1.12), 0, 1);
     c = LP(c, rutted, rm.mul(float(0.95)));
     return c;
   })();
 
-  terrainMat.roughnessNode = Fn( () => {
-    let r = F(0.93);
-    r = LP(r, F(0.80), rM);
-    r = LP(r, F(0.62), S(2.2, 0.6, pW.y));          // 젖은 모래
-    r = LP(r, F(0.55), sM);
-    r = LP(r, F(0.72), CL(roadM.mul(1.15), 0, 1));  // 다진 도로
-    r = LP(r, F(0.52), CL(trackM.mul(1.25), 0, 1)); // 자국은 매끈 (자갈 압착)
-    return r;
-  })();
-  terrainMat.metalnessNode = F(0);
-  // STEP 3: 절차적 범프 노멀 제거 — 지형 정점 노멀만 사용(얼룩진 범프 조명 제거)
+  // STEP 4: roughness/metalness 제거(툰 재질 미사용) — STEP 3 범프 노멀 제거 유지
 }
+paintIndexed(terrainGeo, 'grass');   // STEP 4: UV를 풀칸에 베이크(mrtNode uv() 요건) — zone 색은 colorNode가 결정
 const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+terrain.userData.noReskin = true;    // STEP 4: p3가 재질을 직접 관리(툰+zone colorNode) — 리스킨 트래버설 스킵
 terrain.castShadow = true;
 terrain.receiveShadow = true;
 scene.add(terrain);
 setProgress(0.5, '지형 재질 완료');
 await tick();
 
-/* ---- 바다: 불투명, 수심 색 + 해안 거품 + 2겹 흐르는 노멀 ---- */
+/* ---- 바다: toon + 파도 (r4 피드백: 단색 금지 — 출렁임 + 물결 명암/색 밴드) ----
+   TEST_MODE는 TSL time을 동결(p9:20) → 캡처 결정론 유지. 파도: 사인 2겹 λ≈209/85m. */
 {
-  const waterGeo = new THREE.PlaneGeometry(6000, 6000, 96, 96);
+  const waterGeo = new THREE.PlaneGeometry(6000, 6000, 256, 256);
   waterGeo.rotateX(-Math.PI/2);
-  const waterMat = new THREE.MeshStandardNodeMaterial();
-  waterMat.side = THREE.FrontSide;
-
-  const wvH = p => mx_noise_float(p.mul(0.085).add(V3(time.mul(0.5), 0, time.mul(0.34))), 0.6, 0)
-                       .add(mx_noise_float(p.mul(0.021).sub(V3(time.mul(0.16), 0, time.mul(0.11))), 0.95, 0));
-  const we = 0.7;
+  const seaMat = toonMaterial({ ink: 0 });
+  seaMat.map = null;                          // 팔레트 맵 off — colorNode가 바다색 직접
+  // 파도 높이장: 사선 2성분 (λ≈190m 진폭 1.25 + λ≈85m 진폭 0.5) — 셀 23.4m → 8.1/3.6셀
+  // 사선 혼합: 동결 phase(t=0)에서도 축정렬 격자 대신 물마루가 흩어져 보인다. 게임에선 time이 흘러 파도 이동.
+  const wH = p => sin(p.x.mul(0.030).add(p.z.mul(0.014)).add(time.mul(0.30)))
+    .mul(cos(p.z.mul(0.026).sub(p.x.mul(0.010)).sub(time.mul(0.22)))).mul(1.25)
+    .add(sin(p.x.mul(0.058).sub(p.z.mul(0.046)).add(time.mul(0.50)))
+      .mul(cos(p.x.mul(0.030).add(p.z.mul(0.062)).sub(time.mul(0.41)))).mul(0.5));
+  const we = 1.2;
   const wpW = positionWorld;
-  const wdx = wvH(wpW.add(V3(we,0,0))).sub(wvH(wpW.add(V3(-we,0,0)))).div(2*we);
-  const wdz = wvH(wpW.add(V3(0,0,we))).sub(wvH(wpW.add(V3(0,0,-we)))).div(2*we);
-
-  waterMat.colorNode = Fn( () => {
-    const uvc = worldToTex(wpW.x, wpW.z);
-    const terrH = texture(hTex, uvc).r.mul(F(H_MAX-H_MIN)).add(F(H_MIN));
-    const depth = terrH.mul(-1);                       // 해저 아래 양수
-    const shallow = S(7.5, 0.3, depth);
-    let c = LP(color(0x11395C), color(0x2F948B), shallow);
-    c = LP(c, color(0x1D5E77), S(30, 4, depth).mul(0.4)); // 중간 수심 톤
-    // 해안 거품: 얕은 대역 × 움직이는 노이즈
-    const foamN = mx_noise_float(wpW.mul(0.55).add(V3(time.mul(0.4), 0, time.mul(0.26))), 0.5, 0.5);
-    const foam = CL(S(1.6, 0.12, depth.add(mx_noise_float(wpW.mul(0.13), 0.3, 0))), 0, 1)
-                 .mul(S(0.38, 0.72, foamN));
-    c = LP(c, color(0xF4F0E4), CL(foam.mul(0.9), 0, 1));
-    return c;
-  })();
-  waterMat.roughnessNode = F(0.075).add(mx_noise_float(wpW.mul(0.2).add(time.mul(0.3)), 0.05, 0));
-  waterMat.metalnessNode = F(0);
-  waterMat.normalNode = transformNormalToView(
-    normalWorld.add(V3(wdx.mul(-3.2), F(0), wdz.mul(-3.2))).normalize()
-  );
-  waterMat.positionNode = Fn( () => {
+  const wdx = wH(wpW.add(V3(we,0,0))).sub(wH(wpW.add(V3(-we,0,0)))).div(2*we);
+  const wdz = wH(wpW.add(V3(0,0,we))).sub(wH(wpW.add(V3(0,0,-we)))).div(2*we);
+  seaMat.positionNode = Fn(() => {
     const p = positionLocal;
-    const w = sin(p.x.mul(0.019).add(time.mul(0.8))).mul(cos(p.z.mul(0.016).sub(time.mul(0.62)))).mul(0.17);
-    return p.add(V3(F(0), w, F(0)));
+    return p.add(V3(F(0), wH(p), F(0)));
   })();
-
-  const water = new THREE.Mesh(waterGeo, waterMat);
+  seaMat.normalNode = transformNormalToView(                    // 물결 노멀 → 툰 명암 밴드 = 출렁임
+    normalWorld.add(V3(wdx.mul(-6.0), F(0), wdz.mul(-6.0))).normalize()
+  );
+  seaMat.colorNode = Fn(() => {                                 // 물마루 sea / 물바닥 seaDeep 2톤 + 물마루 거품선
+    const w = wH(positionLocal);
+    const hN = CL(w.mul(0.6), -1, 1).mul(0.5).add(0.5);
+    const c = LP(color(0x6fa9a8), color(0x578f95), hN);
+    const foam = CL(w.sub(0.10).mul(1.4), 0, 1).mul(0.95);      // 파고 0.10 이상 물마루에 거품
+    // 해안 거품: 수심 3m 이내 흰색 띠 — 해안 뷰에서 바다가 확실해 보이는 단서. 파동과 함께 맥동.
+    const uvc = worldToTex(wpW.x, wpW.z);
+    const terrH = texture(hTex, uvc).r.mul(F(H_MAX - H_MIN)).add(F(H_MIN));
+    const depth = terrH.mul(-1);
+    const shore = CL(F(1).sub(depth.mul(0.34)), 0, 1).mul(CL(w.add(0.15).mul(1.2), 0.55, 1));
+    return LP(c, color(0xdcebe4), CL(foam.add(shore), 0, 1));
+  })();
+  const water = new THREE.Mesh(waterGeo, seaMat);
+  water.name = 'water';
+  water.userData.noReskin = true;             // 재질은 p3 관리 — STEP 4 리스킨이 건너뜀
   water.position.y = 0;
   water.receiveShadow = true;
   scene.add(water);
@@ -682,14 +746,14 @@ const grassMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
 
   grassMat.colorNode = Fn( () => {
     const t = CL(positionLocal.y, 0, 1);
-    const root = color(0x39541F), tip = color(0x9CC25A), tipDry = color(0xC9BC68);
+    const root = color(0x64834f), tip = color(0x9bb071), tipDry = color(0xc9b590);   // STEP 4: 팔레트 grassDark/grassLight/path
     let c = LP(root, tip, CL(t.mul(1.2).add(aRdN.mul(0.22)), 0, 1));
     c = LP(c, tipDry, CL(S(0.74, 0.94, aRdN).mul(t), 0, 1).mul(0.65));
-    c = c.mul(float(0.9).add(mx_noise_float(vec3(aPosN.x, 0, aPosN.z).mul(0.45), 0.16, 0)));
+    // STEP 4: 블레이드별 위치 노이즈 제거(평탄 색면 — 규칙 5)
     // 역광 서브서피스 근사
     const toCam = vec3(cameraPosition.x, 0, cameraPosition.z).sub(vec3(aPosN.x, 0, aPosN.z)).normalize();
     const back = CL(toCam.x.mul(-SUN_DIR.x).add(toCam.z.mul(-SUN_DIR.z)), 0, 1);
-    c = LP(c, color(0xD9E96E), back.mul(0.32).mul(t));
+    c = LP(c, color(0x9bb071), back.mul(0.32).mul(t));   // STEP 4: 역광 → grassLight
     return c;
   })();
   grassMat.roughnessNode = F(0.86);
@@ -701,6 +765,7 @@ const grassMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
   })();
 }
 const grassMesh = new THREE.Mesh(GRASS.geo, grassMat);
+grassMesh.userData.noReskin = true;   // STEP 4: 커스텀 TSL 인스턴싱 — 재질 교체 시 인스턴스 속성 죽음; colorNode를 팔레트로 재택색
 grassMesh.frustumCulled = false;
 grassMesh.receiveShadow = true;
 scene.add(grassMesh);
@@ -871,16 +936,17 @@ function grassProcessPending(budget = 3000){
 
   const flowerMesh = new THREE.Mesh(fg, flowerMat);
   flowerMesh.name = 'flowers';
+  flowerMesh.userData.noReskin = true;   // STEP 4: 커스텀 TSL 인스턴싱( instance별 꽃잎 색) — 재질 교체 금지
   flowerMesh.frustumCulled = false;
   scene.add(flowerMesh);
 
   // 배치: 길 가장자리 띠(6~11.5m) + 노이즈 군집 들판
   const fr = mulberry32((SEED ^ 0xF1A4) >>> 0);
-  const PALETTE = [
-    [0.86, 0.17, 0.12],   // 양귀비 red
-    [0.95, 0.93, 0.86],   // 데이지 white
-    [0.95, 0.78, 0.16],   // 노란 꽃
-    [0.56, 0.36, 0.76],   // 루핀 purple
+  const PALETTE = [   // STEP 4: 팔레트 Colors linear 변환 (red/hat/roof) — 고채도 진정
+    [0.552, 0.095, 0.070],   // 양귀비 → red #c4574b
+    [0.95, 0.93, 0.86],      // 데이지 white (cloud에 이미 근접 — 유지)
+    [0.651, 0.376, 0.107],   // 노란 꽃 → hat #d3a55c
+    [0.093, 0.162, 0.262],   // 루핀 → roof #56708c
   ];
   let placed = 0, tries = 0;
   while (placed < FLOWER_N && tries < FLOWER_N * 60){
@@ -923,15 +989,15 @@ const SPECIES = [
   { name:'oak', bark:0x5A4632,
     gen:{ seed:SEED+11, levels:4, children:[3,9,7], branchAngle:[40,52,60], lengthRatio:0.60,
           trunkLength:6.2, trunkRadius:0.40, upPull:0.32, droop:0.06, rootFlare:0.7 },
-    leaf:{ tint:0x6FA33E, size:[0.7,1.15], count:480, crownY:0.78, crownR:4.6 } },
+    leaf:{ tint:0x5f8a5a, size:[0.7,1.15], count:480, crownY:0.78, crownR:4.6 } },   // STEP 4: 팔레트 leafA
   { name:'pine', bark:0x4A3828,
     gen:{ seed:SEED+22, levels:5, children:[2,5,5], branchAngle:[52,62,70], lengthRatio:0.52,
           trunkLength:8.5, trunkRadius:0.28, upPull:0.58, droop:0.015, rootFlare:0.6 },
-    leaf:{ tint:0x3E6B33, size:[0.55,0.88], count:380, crownY:0.66, crownR:3.1, cone:true } },
+    leaf:{ tint:0x4c7350, size:[0.55,0.88], count:380, crownY:0.66, crownR:3.1, cone:true } },   // STEP 4: 팔레트 leafC
   { name:'birch', bark:0x9A8F7A,
     gen:{ seed:SEED+33, levels:4, children:[3,8,6], branchAngle:[36,48,56], lengthRatio:0.58,
           trunkLength:7.2, trunkRadius:0.21, upPull:0.42, droop:0.05, rootFlare:0.4 },
-    leaf:{ tint:0x8FB84A, size:[0.6,1.0], count:360, crownY:0.74, crownR:3.8 } },
+    leaf:{ tint:0x77a062, size:[0.6,1.0], count:360, crownY:0.74, crownR:3.8 } },   // STEP 4: 팔레트 leafB
 ];
 for (const sp of SPECIES){
   const g = new TreeGenerator();
@@ -1127,6 +1193,7 @@ await tick();
     rockSpots.push({ x, h, z, s:0.45+rng()*1.75, sy:0.55+rng()*0.6, rot:rng()*6.283 });
   }
   const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockSpots.length);
+  rocks.name = 'rocks';   // STEP 4: 리스킨 이름 키(NAME_PAL stone)
   rockSpots.forEach((rk, i) => {
     pv.set(rk.x, rk.h - 0.22*rk.s, rk.z); q4.setFromAxisAngle(upV, rk.rot); sv.set(rk.s, rk.s*rk.sy, rk.s);
     m4.compose(pv, q4, sv); rocks.setMatrixAt(i, m4);
@@ -1868,7 +1935,7 @@ function setLimb(mesh, from, to){
   mesh.scale.set(1, len, 1);
 }
 function pedalPos(side, th, out){
-  // 크랭크 그룹 rotation.z = -th: 로컬 (0, -s·R, s·lat) → R_z(-th) 스윕 (XY 평면, 전진 시 아래在后面)
+  // 크랭크 그룹 rotation.z = -th: 로컬 (0, -s·R, s·lat) → R_z(-th) 스윕 (XY 평면, 전진 시 뒤쪽 아래로)
   const s = side === 'R' ? 1 : -1;
   out.set(J.bb[0] - s*Math.sin(th)*CRANK_R, J.bb[1] - s*Math.cos(th)*CRANK_R, s*CRANK_LAT);
   return out;
@@ -2175,13 +2242,40 @@ const rider = {
   heading: Math.PI, speed: 0, steer: 0, lean: 0, crank: 0, wheelRot: 0, pitch: 0,
 };
 rider.pos.y = getHeight(rider.pos.x, rider.pos.z);
+window.__rider = rider;   // 테스트/진단 훅 (헤드리스 프로브가 위치·속도 확인용)
 const keys = {};
 window.addEventListener('keydown', e => { keys[e.code] = true; });
 window.addEventListener('keyup',   e => { keys[e.code] = false; });
 
 /* ---- 물리 (가이드 1.1 준용: +Z 전방, A=왼쪽=+1) ---- */
+let stuckT = 0, escapeT = 0, escapeAng = null;   // 갇힘 탈출: 저지대/급경사 포켓에서 전진·후진 막힘 (r3/r4) — 방향 탐색 자동 탈출
+
+// 최인접 유효 지면 방향: 8방향 × 2링(3.5m/8m) — h≥1.3 이고 방향 기울기 ≤0.45, 가깝고 평탄한 곳 우선
+function findGroundDir(){
+  for (const dist of [3.5, 8]){
+    let best = null;
+    for (let k = 0; k < 8; k++){
+      const ang = rider.heading + k * Math.PI/4;
+      const sx = Math.sin(ang), sz = Math.cos(ang);
+      const px = rider.pos.x + sx*dist, pz = rider.pos.z + sz*dist;
+      if (getHeight(px, pz) < 1.3) continue;
+      const g = Math.abs((getHeight(px + sx*0.6, pz + sz*0.6) - getHeight(px - sx*0.6, pz - sz*0.6)) / 1.2);
+      if (g > 0.45) continue;
+      const score = dist + g*6;
+      if (!best || score < best.score) best = { ang, score };
+    }
+    if (best) return best.ang;
+  }
+  return null;
+}
+window.__getHeight = getHeight;   // 프로브 훅: 해안 갇힘 검증용 지형 높이 질의
+window.__keys = keys;             // 프로브 훅: 키 상태 (W 인식 여부 진단)
+window.__stuckDiag = () => ({ stuckT: +stuckT.toFixed(2), escapeT: +escapeT.toFixed(2), ang: escapeAng, spd: +rider.speed.toFixed(2) });
+window.__simStep = (n, dtStep = 1/60) => { for (let i = 0; i < n; i++) updateRider(dtStep); };   // 프로브 훅: 물리 배속 진행 (렌더 독립·결정론)
 function updateRider(dt){
-  const fwd = (keys.KeyW || keys.ArrowUp || keys.Space) ? 1 : 0;   // Space 크루즈
+  const sprint = !!(keys.ShiftLeft || keys.ShiftRight);   // Shift 대시 (사용자 요청)
+  const maxV = sprint ? 14.5 : 9.8;
+  const fwd = (keys.KeyW || keys.ArrowUp || keys.Space) ? 1 : 0;   // Space 크루즈 (= 전진 대체키)
   const brk = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
   const steerIn = ((keys.KeyA || keys.ArrowLeft) ? 1 : 0) - ((keys.KeyD || keys.ArrowRight) ? 1 : 0);
   const fx = Math.sin(rider.heading), fz = Math.cos(rider.heading);
@@ -2190,20 +2284,44 @@ function updateRider(dt){
                - getHeight(rider.pos.x - fx*0.6, rider.pos.z - fz*0.6)) / 1.2;
 
   let acc = 0;
-  if (fwd) acc += 6.4 * (1 - clamp(rider.speed/9.8, 0, 1));
+  if (fwd) acc += (sprint ? 7.8 : 6.4) * (1 - clamp(rider.speed/maxV, 0, 1));
   if (brk) acc -= (rider.speed > 0.2 ? 6.8 : 2.0);
   acc -= 0.62 * rider.speed;                    // 공기저항
   acc -= grade * 9.8 * 0.5;                     // 경사 중력
   if (!isRoad(rider.pos.x, rider.pos.z)) acc -= 1.8 * Math.sign(rider.speed);  // 잔디 마찰
   rider.speed += acc * dt;
   if (!fwd && !brk && Math.abs(rider.speed) < 0.15) rider.speed = 0;
-  rider.speed = clamp(rider.speed, -1.4, 9.8);
+  rider.speed = clamp(rider.speed, -1.4, maxV);
 
-  const nx = rider.pos.x + fx*rider.speed*dt, nz = rider.pos.z + fz*rider.speed*dt;
-  if (getHeight(nx, nz) < 1.15 || Math.abs(grade) > 0.52){
-    rider.speed *= -0.18;                       // 물/급경사 반발
+  // 갇힘 감지(r4 교훈): 입력이 있는데 속도가 안 오르면 — 전·후 미끄름과 무관하게 카운트.
+  // 예전 함정 1: 뒤쪽 유효 구역 미끄름이 stuckT를 리셋 → 탈출 미발동.
+  // 예전 함정 2: 반발(-0.18)이 속도를 반전 → 전방 검사점이 뒤쪽 유효역이 되어 탈출이 프레임마다 취소.
+  // 정석: 탈출 중에는 반발·취소 없이 escapeT가 이동을 전담한다.
+  if (fwd || brk){
+    if (Math.abs(rider.speed) < 1.0) stuckT += dt; else stuckT = Math.max(0, stuckT - dt*2);
+  } else stuckT = 0;
+  if (stuckT > 1.0 && escapeT <= 0){ escapeT = 1.4; escapeAng = findGroundDir(); stuckT = 0; }
+
+  if (escapeT > 0){
+    // 탈출: 지형 검사·반발 우회 — escapeAng 자동 조향 + 고정속도 2.6 m/s 전진
+    escapeT -= dt;
+    if (escapeAng !== null){
+      let dA = escapeAng - rider.heading;
+      while (dA >  Math.PI) dA -= 2*Math.PI;
+      while (dA < -Math.PI) dA += 2*Math.PI;
+      rider.heading += clamp(dA, -3.4*dt, 3.4*dt);   // 탈출 방향 자동 조향
+    }
+    rider.speed = 2.6;
+    rider.pos.x += Math.sin(rider.heading)*rider.speed*dt;
+    rider.pos.z += Math.cos(rider.heading)*rider.speed*dt;
+    if (escapeT <= 0) escapeAng = null;
   } else {
-    rider.pos.x = nx; rider.pos.z = nz;
+    const nx = rider.pos.x + fx*rider.speed*dt, nz = rider.pos.z + fz*rider.speed*dt;
+    if (getHeight(nx, nz) < 1.15 || Math.abs(grade) > 0.52){
+      rider.speed *= -0.18;                            // 물/급경사 반발
+    } else {
+      rider.pos.x = nx; rider.pos.z = nz;
+    }
   }
 
   rider.steer = lerp(rider.steer, steerIn*0.44, 1 - Math.exp(-7*dt));
@@ -2236,7 +2354,7 @@ function updateRider(dt){
   if (riderHead) riderHead.rotation.y = lerp(riderHead.rotation.y, rider.steer*0.55, 1 - Math.exp(-5*dt));
   updateLegs();
   updateArms();
-  uSpeed.value = clamp(Math.abs(rider.speed)/9.8, 0, 1);
+  uSpeed.value = clamp(Math.abs(rider.speed)/maxV, 0, 1);
   uBikePos.value.set(rider.pos.x, rider.pos.y, rider.pos.z);
   uBikeOn.value = 1;
 }
@@ -3224,7 +3342,7 @@ const UI = (() => {
     return e;
   };
 
-  /* ---- 로고 (좌상단): 오리지널 SVG 해图标 + 세계 이름 ---- */
+  /* ---- 로고 (좌상단): 오리지널 SVG 바다 아이콘 + 세계 이름 ---- */
   const logo = el('div', 'ui-logo');
   logo.innerHTML = `
     <svg width="34" height="34" viewBox="0 0 34 34">
@@ -3271,6 +3389,7 @@ const UI = (() => {
     <span class="kcap">A</span><span class="kcap">D</span><span class="kh">조향</span>
     <span class="kcap">S</span><span class="kh">브레이크</span>
     <span class="kcap" style="min-width:44px">Space</span><span class="kh">크루즈</span>
+    <span class="kcap" style="min-width:44px">Shift</span><span class="kh">대시</span>
     <span class="kcap">V</span><span class="kh">시네마</span>
     <span class="kh" style="opacity:.7">| 드래그: 둘러보기</span>`;
 
@@ -3420,7 +3539,7 @@ const UI = (() => {
         kmhEl.textContent = Math.round(shownKmh);
         distEl.textContent = (dist/1000).toFixed(2) + ' km';
         // 게이지: 135° 시작, 270° sweeps (dasharray 141.3 = 3/4 원)
-        const frac = clamp(shownKmh/40, 0, 1);
+        const frac = clamp(shownKmh/55, 0, 1);   // 대시(52km/h)까지 게이지에 표시
         gauge.setAttribute('stroke-dashoffset', String(141.3*(1-frac)));
         gauge.setAttribute('stroke', frac > 0.75 ? '#ffcf6e' : '#7fd4a8');
       }
@@ -3431,32 +3550,79 @@ const UI = (() => {
   return { update, show, bakeMinimap, setPaused, get paused(){ return paused; } };
 })();
 window.__UI = UI;
-/* ================= 10. POST PROCESSING (P4-6 / STEP 3) =================
- * STEP 3(가이드 5장): 채도·워밍·비네팅·블룸 색보정 제거 — 규칙 5(후처리로 화면 개선 금지).
- * 남는 것: pass(scene) → renderOutput(ACESFilmic+노출+sRGB) → FXAA.
- * 캡처(__shot)는 파이프라인을 우회하고 직접 렌더하므로 captures에는 영향 없음 —
- * 이 변경은 사용자 실기(게임플레이 렌더)의 화질 규칙 정리다.
+/* ================= 10. STYLE & INK PIPELINE (STEP 4 — 가이드 §5 화풍 교체) =================
+ * STEP 3의 FXAA 후처리 대체: 툰 재질(ink/soft/inkDS) + 씬 리스킨(paint→팔레트칸 + 재질 교체)
+ * + 화면공간 잉크 외곽선 파이프라인. 렌더 호출은 p9에서 inkPipe.render().
+ * 매핑 우선순위: 재질 신원(최상위 const) > 이름(exact > prefix) > material.color 최근접 > 기본 stone.
+ * 커스텀 TSL 인스턴싱(풀·꽃·잎카드)은 재질 교체 시 인스턴스 속성이 죽으므로 스킵 — 색만 팔레트로 재택색(p4).
  */
-import { renderOutput } from 'three/tsl';
-import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+const ink = toonMaterial();
+const soft = toonMaterial({ ink: 0, side: THREE.DoubleSide });
+const inkDS = toonMaterial({ side: THREE.DoubleSide });   // DoubleSide 실루엣(망토·날개·깃발)
 
-let renderPipeline = null;
-if (Q.post){
-  try {
-    renderPipeline = new THREE.RenderPipeline(renderer);
-    const scenePass = pass(scene, camera);
-    const sceneColor = scenePass.getTextureNode();
-    renderPipeline.outputColorTransform = false;      // renderOutput이 톤매핑+색공간 처리
-    const outPass = renderOutput(sceneColor);
-    renderPipeline.outputNode = fxaa(outPass);
-    console.log('[ELDERIA] post: fxaa only (grade/bloom/vignette removed — STEP 3)');
-  } catch (e){
-    renderPipeline = null;
-    console.warn('[ELDERIA] post-processing failed → direct render:', e && e.message);
-  }
-} else {
-  console.log('[ELDERIA] post: OFF (Q.post=false)');
+/* ---- 재질 신원 맵 (최상위 const만 — 블록 스코프 재질은 이름 맵으로) ---- */
+const MAT_PAL = new Map([
+  // p6 자전거/라이더 (rollMat/reflMat/fenderMat/lensMat은 블록 스코프 → NAME_PAL의 bike_* 이름으로)
+  [frameMat,'bike'], [chromeMat,'metal'], [tireMat,'tire'], [saddleMat,'bag'], [clothMat,'shirt'],
+  [pantsMat,'pants'], [bootMat,'shoe'], [hatMat,'hat'], [leatherMat,'bag'], [hairMat,'hair'],
+  [skinMat,'skin'], [capeMat,'red'],
+  // p5 성/마을 (mergeInto: 재질별 1머지 — 벽돌 패턴 colorNode는 평탄 팔레트색으로 대체)
+  [stoneMat,'stone'], [slateMat,'roof'], [plasterMat,'stoneLight'], [woodMat,'wood'], [darkMat,'dark'], [flagMat,'red'],
+  // p7 떼
+  [duckBodyMat,'stone'], [duckHeadMat,'leafC'], [duckBeakMat,'hat'], [pteroBodyMat,'bag'], [pteroWingMat,'bag'],
+]);
+const MAT_DS = new Set([flagMat, pteroWingMat]);      // 원본 DoubleSide → inkDS
+const MAT_SKIP = new Set([grassMat, leafMat]);        // 커스텀 TSL 인스턴싱 — 재질 교체 금지
+
+/* ---- 이름 맵 (블록/클래스 스코프 재질 + GLB 비동기) ---- */
+const NAME_PAL = {
+  water:'sea', pond_water:'sea', pond_reeds:'leafC', pond_lilypads:'leafA', rocks:'stone',
+  swim_ducks:'shirt',
+  dragon_body:'bag', dragon_head:'bag', dragon_wingL:'bag', dragon_wingR:'bag',
+  dragon_humerus:'bag', dragon_forearm:'bag', dragon_membrane:'red', dragon_eyes:'hat',
+  butterfly_L:'hat', butterfly_R:'hat',
+  rider_eyes:'dark', rider_nose:'skin', rider_hatband:'red',
+  bike_bedroll:'path', bike_reflector:'red', bike_fenderR:'bike', bike_fenderF:'bike', bike_lamp_lens:'shirt',
+  gltf_fox:'red', gltf_bunny:'shirt', gltf_chicken:'shirt', gltf_deer:'bag', gltf_reindeer:'bag',
+  gltf_owl:'bag', gltf_bird:'shirt', gltf_seagull:'cloud', gltf_pine_tree:'leafC', gltf_tree_large:'leafA',
+  gltf_flowers:'red', gltf_fantasy_cart:'wood', gltf_dragon:'leafC',
+};
+const NAME_PREFIX = [['rider_foot_','shoe'], ['rider_hand_','skin']];
+const NAME_SOFT = new Set(['water', 'pond_water']);
+const NAME_DS = new Set(['rider_cape', 'butterfly_L', 'butterfly_R', 'dragon_membrane']);
+const NAME_SKIP = new Set(['flowers']);
+
+function prefixPal(name) {
+  if (!name) return null;
+  for (const [p, pal] of NAME_PREFIX) if (name.startsWith(p)) return pal;
+  return null;
 }
+function reskinOne(o, forcePal) {
+  if (!o || !o.userData || o.userData.noReskin) return;
+  if (!(o.isMesh || o.isInstancedMesh)) return;
+  const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+  if (mat && MAT_SKIP.has(mat)) return;
+  if (o.name && NAME_SKIP.has(o.name)) return;
+  const pal = forcePal || (mat && MAT_PAL.get(mat)) || (o.name && NAME_PAL[o.name]) || prefixPal(o.name)
+    || (mat && mat.color && mat.color.isColor ? nearestPal(mat.color) : null) || 'stone';
+  if (!o.geometry.userData.painted && o.geometry.attributes.position) {
+    paintIndexed(o.geometry, pal);
+    o.geometry.userData.painted = true;
+  }
+  const isSoft = (o.name && NAME_SOFT.has(o.name)) || o.userData.soft;
+  const isDS = !isSoft && (MAT_DS.has(mat) || (o.name && NAME_DS.has(o.name)) || o.userData.ds);
+  o.material = isSoft ? soft : (isDS ? inkDS : ink);
+}
+function reskinRoot(root) { root.traverse(reskinOne); }
+window.__reskinGltf = reskinRoot;   // p13: GLB 비동기 로드 완료 시 호출
+
+reskinRoot(scene);
+// 나무: TreeGenerator 줄기+가지(블록 스코프 재질) — SPECIES 신원으로 trunk 처리
+if (typeof SPECIES !== 'undefined') for (const sp of SPECIES) if (sp.im) reskinOne(sp.im, 'trunk');
+
+const { pipe: inkPipe, params: inkParams, updateCamera } = createInkPipeline(renderer, scene, camera);
+updateCamera();
+console.log('[ELDERIA] STEP 4: toon reskin + ink pipeline ON');
 /* ================= 10. 절차적 사운드 (P4-7, WebAudio — 외부 파일 없음) =================
  * 바람: LoW통과 노이즈, 속도 비례 볼륨/밝기
  * 자갈 타이어: 대역 통과 노이즈, 도로 위 + 속도 > 0.5일 때만
@@ -3517,6 +3683,7 @@ const AudioSys = (() => {
 
     started = true;
     scheduleBird();
+    startBgm();
   }
 
   function scheduleBird(){
@@ -3550,6 +3717,174 @@ const AudioSys = (() => {
     }
   }
 
+  /* ---- BGM (사용자 요청): 느린 코드 패드 + 드문드문 음표.
+   * 볼륨 목표: 속도가 올라가면 바람(0.015+sp*0.011)이 BGM보다 커져 '바람 소리가 묻히지 않을' 정도. ---- */
+  const CHORDS = [
+    [174.61, 220.00, 261.63],   // Fmaj7 성
+    [220.00, 261.63, 329.63],   // Am7 성
+    [146.83, 220.00, 293.66],   // Dm7 성
+    [196.00, 246.94, 293.66],   // G 성
+  ];
+  const PENTA = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25];   // C 펜타토닉
+  let bgmGain = null, chordIdx = 0;
+
+  function startBgm(){
+    bgmGain = ctx.createGain();
+    bgmGain.gain.value = 1.0;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 950;
+    bgmGain.connect(lp).connect(master);
+    scheduleChord();
+  }
+  function scheduleChord(){
+    if (!ctx) return;
+    setTimeout(() => { playChord(); scheduleChord(); }, 7600);
+  }
+  function playChord(){
+    if (!ctx || !enabled) return;
+    const t0 = ctx.currentTime + 0.06;
+    const chord = CHORDS[chordIdx % CHORDS.length]; chordIdx++;
+    chord.forEach((f, i) => {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = f * (1 + (Math.random() - 0.5) * 0.004);   // 약한 디튠
+      const v = 0.020 - i * 0.004;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t0);
+      g.gain.linearRampToValueAtTime(v, t0 + 2.4);          // 느린 어택
+      g.gain.setValueAtTime(v, t0 + 5.0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 7.5); // 느린 릴리스
+      o.connect(g).connect(bgmGain);
+      o.start(t0); o.stop(t0 + 7.7);
+    });
+    const n = Math.floor(Math.random() * 3);                 // 음표 0~2개 (드문드문)
+    for (let k = 0; k < n; k++){
+      const t = t0 + 0.8 + Math.random() * 5.6;
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = PENTA[Math.floor(Math.random() * PENTA.length)] * (Math.random() < 0.3 ? 2 : 1);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.012, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.7);
+      o.connect(g).connect(bgmGain);
+      o.start(t); o.stop(t + 1.8);
+    }
+  }
+
+  /* ---- 동물 소리 (사용자 요청): 곁을 지날 때 해당 동물 소리를 낸다 — 절차적 합성, 외부 파일 없음.
+   * 앵커: 용(실시간 위치), 오리 무리(dPos 표본), GLB 동물(p13 로드 훅). 거리 비례 볼륨 + 스테레오 팬 + 앵커별 쿨다운. ---- */
+  const GLTF_ANIMAL = {
+    gltf_chicken: 'cluck', gltf_deer: 'bleat', gltf_reindeer: 'bleat', gltf_owl: 'hoot',
+    gltf_fox: 'yip', gltf_bird: 'chirp2', gltf_seagull: 'gull', gltf_bunny: 'squeak',
+  };
+  const anchors = [];
+  let anchorsInit = false;
+
+  function panNode(p){
+    if (!ctx.createStereoPanner) return master;
+    const pn = ctx.createStereoPanner();
+    pn.pan.value = clamp(p, -1, 1);
+    pn.connect(master);
+    return pn;
+  }
+  function tone(type, f0, f1, t, dur, v, pan, filter){
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur * 0.9);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(v, t + Math.min(0.03, dur * 0.2));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g);
+    if (filter){
+      const f = ctx.createBiquadFilter();
+      f.type = filter[0]; f.frequency.value = filter[1];
+      g.connect(f).connect(panNode(pan));
+    } else {
+      g.connect(panNode(pan));
+    }
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  function playAnimal(kind, pan, v){
+    const t0 = ctx.currentTime + 0.02;
+    switch (kind){
+      case 'quack':
+        tone('sawtooth', 430, 290, t0, 0.13, v, pan, ['bandpass', 950]);
+        tone('sawtooth', 400, 270, t0 + 0.17, 0.13, v * 0.9, pan, ['bandpass', 900]);
+        break;
+      case 'roar':
+        tone('sawtooth', 96, 62, t0, 1.35, v, pan, ['lowpass', 420]);
+        tone('square', 48, 40, t0, 1.30, v * 0.5, pan, ['lowpass', 200]);
+        break;
+      case 'cluck':
+        for (let k = 0; k < 3; k++) tone('square', 760 - k * 60, 520, t0 + k * 0.11, 0.07, v * 0.8, pan, ['bandpass', 1200]);
+        break;
+      case 'bleat':
+        tone('sine', 520, 430, t0, 0.45, v, pan);
+        break;
+      case 'hoot':
+        tone('sine', 392, 370, t0, 0.28, v, pan);
+        tone('sine', 392, 350, t0 + 0.42, 0.34, v, pan);
+        break;
+      case 'yip':
+        tone('sine', 880, 1350, t0, 0.09, v * 0.9, pan);
+        break;
+      case 'gull':
+        tone('sawtooth', 1250, 780, t0, 0.22, v * 0.7, pan, ['bandpass', 1500]);
+        tone('sawtooth', 1150, 700, t0 + 0.30, 0.26, v * 0.7, pan, ['bandpass', 1400]);
+        break;
+      case 'squeak':
+        tone('sine', 1750, 2100, t0, 0.07, v * 0.6, pan);
+        break;
+      case 'chirp2':
+        tone('sine', 3200, 2400, t0, 0.08, v * 0.7, pan);
+        break;
+    }
+  }
+  function initAnchors(){
+    if (anchorsInit) return;
+    anchorsInit = true;
+    const dragons = [];
+    if (typeof dragonMain !== 'undefined' && dragonMain) dragons.push(dragonMain);
+    if (typeof dragonFar !== 'undefined' && dragonFar) dragons.push(dragonFar);
+    for (const D of dragons){
+      anchors.push({ kind: 'roar', getPos: () => D.group.position, range: 120, cd: 2 + Math.random() * 6, cdMax: 8 + Math.random() * 7, v: 0.10 });
+    }
+    if (typeof dPos !== 'undefined' && typeof DUCK_N !== 'undefined'){
+      for (let i = 0; i < DUCK_N; i += 11){          // 44마리 중 4마리 표본
+        const i3 = i * 3;
+        anchors.push({ kind: 'quack', getPos: () => ({ x: dPos[i3], y: dPos[i3 + 1], z: dPos[i3 + 2] }), range: 24, cd: Math.random() * 4, cdMax: 3.5 + Math.random() * 4, v: 0.055 });
+      }
+    }
+    // GLB 동물: p13 로드 훅(__addAnimalAnchor)으로 등록됨
+  }
+  function addAnimalAnchor(obj){
+    const kind = GLTF_ANIMAL[obj.name];
+    if (!kind) return;
+    const p = obj.position;
+    anchors.push({ kind, getPos: () => p, range: 22, cd: 1 + Math.random() * 5, cdMax: 4 + Math.random() * 5, v: 0.05 });
+  }
+  window.__addAnimalAnchor = addAnimalAnchor;   // p13 GLB 로드 훅
+  function updateAnimals(riderPos, heading, dt){
+    if (!started || !ctx || !enabled) return;
+    initAnchors();
+    const rx = Math.cos(heading), rz = -Math.sin(heading);   // 우측 벡터 (팬 계산)
+    for (const a of anchors){
+      a.cd -= dt;
+      if (a.cd > 0) continue;
+      const p = a.getPos();
+      const dx = p.x - riderPos.x, dz = p.z - riderPos.z;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d > a.range) continue;
+      const pan = clamp((dx * rx + dz * rz) / Math.max(d, 0.001), -1, 1) * 0.85;
+      const vol = a.v * (0.75 + Math.random() * 0.5) * Math.pow(1 - d / a.range, 1.3);
+      playAnimal(a.kind, pan, vol);
+      a.cd = a.cdMax * (0.7 + Math.random() * 0.7);
+    }
+  }
+
   // p9 루프에서 호출: 속도/도로 여부로 볼륨 조정
   function update(dt, speed, onRoad){
     if (!started || !ctx) return;
@@ -3569,7 +3904,7 @@ const AudioSys = (() => {
     return enabled;
   }
 
-  return { start, update, toggle, get enabled(){ return enabled; }, get started(){ return started; } };
+  return { start, update, toggle, updateAnimals, get enabled(){ return enabled; }, get started(){ return started; } };
 })();
 window.__audio = AudioSys;
 /* ============ p13: CC0 GLB 에셋 레이어 (3dvalley 카탈로그, 전부 CC0) ============
@@ -3622,6 +3957,8 @@ for (const pl of GLTF_PLACEMENTS){
       }
     });
     scene.add(obj);
+    if (window.__reskinGltf) window.__reskinGltf(obj);   // STEP 4: GLB 비동기 로드 완료 시 리스킨
+    if (window.__addAnimalAnchor) window.__addAnimalAnchor(obj);   // 동물 소리 앵커 등록
     gltfLoaded++;
     const box = new THREE.Box3().setFromObject(obj);
     const size = box.getSize(new THREE.Vector3());
@@ -3737,10 +4074,13 @@ const TURBO = clamp(parseFloat(URLP.get('turbosim') || '1'), 0.5, 4);   // 검�
 function renderFrame(){
   const dt = Math.min(clock.getDelta(), 0.05) * TURBO;
   if (window.__selftest && window.__selftest.on) selftestTick();
-  if (window.__UI && window.__UI.paused){
-    // 일시정지: 시뮬레이션 정지, 렌더만 유지
-    if (renderPipeline) renderPipeline.render();
-    else renderer.render(scene, camera);
+  if (window.__frozen || (window.__UI && window.__UI.paused)){
+    // 정지/일시정지: 시뮬레이션 정지, 렌더만 유지 — STEP 4: inkPipe 루프 구동(낡은 RT 회피)
+    // stats는 render.drawCalls(프레임값)로 읽는다 — render.calls는 '런치 이후 누적'이며
+    // three Info.reset()이 지우지 않음(r187 소스 확인) — 읽으면 '누적 환상'이 생긴다(STEP 4 오진 교훈 교훈).
+    inkPipe.render();
+    const _fi = _inf();
+    window.__frameStats = { drawCalls: _fi.drawCalls, triangles: _fi.triangles };
     renderer.info.reset();
     return;
   }
@@ -3754,12 +4094,14 @@ function renderFrame(){
     updateRideCamera(dt);
     if (window.__capeStep) window.__capeStep(dt);
     AudioSys.update(dt, rider.speed, isRoad(rider.pos.x, rider.pos.z));
+    AudioSys.updateAnimals(rider.pos, rider.heading, dt);
     viewFocus.set(rider.pos.x, rider.pos.z);
   } else if (camMode === 'cinema'){
     // 시네마: 라이더는 계속 달리고, 카메라는 천천히 공전
     updateRider(dt);
     if (window.__capeStep) window.__capeStep(dt);
     AudioSys.update(dt, rider.speed, isRoad(rider.pos.x, rider.pos.z));
+    AudioSys.updateAnimals(rider.pos, rider.heading, dt);
     cinemaT += dt;
     const ca = cinemaT*0.20;
     _cinemaDes.set(rider.pos.x + Math.cos(ca)*9.5,
@@ -3794,8 +4136,7 @@ function renderFrame(){
   updateHUD(dt, camMode === 'ride' ? ` · ${Math.round(Math.abs(rider.speed)*3.6)} km/h` : '');
   if (window.__UI) window.__UI.update(dt);
 
-  if (renderPipeline) renderPipeline.render();
-  else renderer.render(scene, camera);
+  inkPipe.render();   // STEP 4: 잉크 외곽선 파이프라인(기존 후처리 대체)
   if (window.__capeKillOnce) window.__capeKillOnce();   // 폴백 케이프: 첫 렌더 후 제거 (init 시점 제거는 무효 — 관측)
   renderer.info.reset();                       // P4-0: WebGPU는 프레임별 수동 reset
 
@@ -3841,9 +4182,9 @@ window.addEventListener('keydown', e => {
       rows[k] = (rows[k] || 0) + 1;
     });
     const sorted = Object.entries(rows).sort((a,b) => b[1]-a[1]);
-    console.log('[AUDIT] visible draw objects: ' + total + ' | last-frame calls: ' + renderer.info.render.calls);
+    console.log('[AUDIT] visible draw objects: ' + total + ' | last-frame drawCalls: ' + renderer.info.render.drawCalls);
     for (const [k, v] of sorted) console.log('[AUDIT] ' + v + '  ' + k);
-    window.__AUDIT = { total, calls: renderer.info.render.calls, rows: sorted };
+    window.__AUDIT = { total, drawCalls: renderer.info.render.drawCalls, rows: sorted };
   }
 });
 
@@ -3889,7 +4230,7 @@ const SHOT_CAMS = {   // 자전거 기준 상대 카메라 [오른쪽, 위, 앞]
   back:  null,         // 추격 카메라 (updateRideCamera)
 };
 window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
-  renderer.setAnimationLoop(null);
+  window.__frozen = true;   // STEP 4: 루프는 켠 채 시뮬레이션만 동결 — inkPipe 루프 구동 렌더(낡은 RT 회피)
   // 상태 초기화: 스폰 + 헤딩 π + 속도 강제 (참조 :58-59)
   rider.pos.set(1.4, 0, -26.5); rider.pos.y = getHeight(1.4, -26.5);
   rider.heading = Math.PI; rider.speed = v;
@@ -3928,18 +4269,17 @@ window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
   // 폴백 케이프 kill 세이프티 넷: renderFrame이 첫 렌더 후 __capeKillOnce를 이미 호출
   // (멱등) — 극단적으로 미실행이면 여기서 렌더 직전 제거
   if (window.__capeKillOnce) window.__capeKillOnce();
-  // 프레젠테이션+메트릭 렌더: 직접 렌더만 사용. 실측: __shot이 루프를 멈추면 RenderPipeline의
-  // scene 패스가 재렌더를 건너뛰고 낡은 RT 내용(인트로 궤도 프레임)을 내보낸다. 직접 렌더는
-  // 메트릭 프레임=프레젠테이션 프레임 일치를 보장한다. 파이프라인은 정상 게임플레이에서 사용
-  // (루프 구동이라 정상 동작 — 사용자 실기 확인됨). 캡처에는 포스트 FXAA/그레이드 미적용 —
-  // STEP 간 비교의 baseline 일관성 유지 (ELDERIA_WORK.md §5 STEP 1)
-  renderer.info.reset();
-  renderer.render(scene, camera);
-  const r1 = { drawCalls: renderer.info.render.drawCalls, triangles: renderer.info.render.triangles };
-  renderer.info.reset();
-  renderer.render(scene, camera);
-  const drawCalls = renderer.info.render.drawCalls, triangles = renderer.info.render.triangles;
-  const r2 = { drawCalls, triangles };
+  // STEP 4 프레젠테이션+메트릭 렌더: __frozen → 루프가 렌더만 계속(inkPipe 루프 구동).
+  // 기존 실측(STEP 1): 루프 정지 + 수동 pipe.render() → 낡은 RT — 그래서 루프를 켠둔다.
+  // 동결 프레임은 매 프레임 동일(TEST_MODE 시간 동결) → 결정론 유지. 캡처에 잉크 외곽선 포함.
+  // 컴포지트 동기화: headless RAF는 타이머 기반 + SwiftShader 프레임 생성에 수 초 → 실시간 대기
+  const gl = renderer.getContext ? renderer.getContext() : null;
+  if (gl && gl.finish) gl.finish();
+  await new Promise((res) => setTimeout(res, 7000));
+  const r1 = { ...(window.__frameStats || { drawCalls: 0, triangles: 0 }) };
+  await new Promise((res) => setTimeout(res, 400));
+  const r2 = { ...(window.__frameStats || { drawCalls: 0, triangles: 0 }) };
+  const drawCalls = r2.drawCalls, triangles = r2.triangles;
   const stats = {
     ikMiss: 0,                        // 임시 — STEP 5-6 실측 (가이드 §5 STEP 1.2)
     ribbon: 0,                        // 임시 — 리본 코드 없음
@@ -3954,12 +4294,6 @@ window.__shot = async (name, { v = 5, crank = null, steer = 0 } = {}) => {
     riderPos: rider.pos.toArray().map((x) => +x.toFixed(4)),
     r1, r2,
   };
-  // 컴포지트 동기화: headless RAF는 타이머 기반(합성 프레임별 아님) + SwiftShader 프레임
-  // 생성에 수 초 → 실시간 대기해야 스크린샷이 이 SHOT의 프레임을 잡는다 (실측: 150ms 대기는
-  // 이전 프레임(인트로 궤도)을 잡음)
-  const gl = renderer.getContext ? renderer.getContext() : null;
-  if (gl && gl.finish) gl.finish();
-  await new Promise((res) => setTimeout(res, 7000));
   keys.KeyW = false; keys.KeyA = false; keys.KeyD = false; keys.KeyS = false;
   return stats;
 };

@@ -58,6 +58,7 @@ const AudioSys = (() => {
 
     started = true;
     scheduleBird();
+    startBgm();
   }
 
   function scheduleBird(){
@@ -91,6 +92,174 @@ const AudioSys = (() => {
     }
   }
 
+  /* ---- BGM (사용자 요청): 느린 코드 패드 + 드문드문 음표.
+   * 볼륨 목표: 속도가 올라가면 바람(0.015+sp*0.011)이 BGM보다 커져 '바람 소리가 묻히지 않을' 정도. ---- */
+  const CHORDS = [
+    [174.61, 220.00, 261.63],   // Fmaj7 성
+    [220.00, 261.63, 329.63],   // Am7 성
+    [146.83, 220.00, 293.66],   // Dm7 성
+    [196.00, 246.94, 293.66],   // G 성
+  ];
+  const PENTA = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25];   // C 펜타토닉
+  let bgmGain = null, chordIdx = 0;
+
+  function startBgm(){
+    bgmGain = ctx.createGain();
+    bgmGain.gain.value = 1.0;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 950;
+    bgmGain.connect(lp).connect(master);
+    scheduleChord();
+  }
+  function scheduleChord(){
+    if (!ctx) return;
+    setTimeout(() => { playChord(); scheduleChord(); }, 7600);
+  }
+  function playChord(){
+    if (!ctx || !enabled) return;
+    const t0 = ctx.currentTime + 0.06;
+    const chord = CHORDS[chordIdx % CHORDS.length]; chordIdx++;
+    chord.forEach((f, i) => {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = f * (1 + (Math.random() - 0.5) * 0.004);   // 약한 디튠
+      const v = 0.020 - i * 0.004;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t0);
+      g.gain.linearRampToValueAtTime(v, t0 + 2.4);          // 느린 어택
+      g.gain.setValueAtTime(v, t0 + 5.0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 7.5); // 느린 릴리스
+      o.connect(g).connect(bgmGain);
+      o.start(t0); o.stop(t0 + 7.7);
+    });
+    const n = Math.floor(Math.random() * 3);                 // 음표 0~2개 (드문드문)
+    for (let k = 0; k < n; k++){
+      const t = t0 + 0.8 + Math.random() * 5.6;
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = PENTA[Math.floor(Math.random() * PENTA.length)] * (Math.random() < 0.3 ? 2 : 1);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.012, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.7);
+      o.connect(g).connect(bgmGain);
+      o.start(t); o.stop(t + 1.8);
+    }
+  }
+
+  /* ---- 동물 소리 (사용자 요청): 곁을 지날 때 해당 동물 소리를 낸다 — 절차적 합성, 외부 파일 없음.
+   * 앵커: 용(실시간 위치), 오리 무리(dPos 표본), GLB 동물(p13 로드 훅). 거리 비례 볼륨 + 스테레오 팬 + 앵커별 쿨다운. ---- */
+  const GLTF_ANIMAL = {
+    gltf_chicken: 'cluck', gltf_deer: 'bleat', gltf_reindeer: 'bleat', gltf_owl: 'hoot',
+    gltf_fox: 'yip', gltf_bird: 'chirp2', gltf_seagull: 'gull', gltf_bunny: 'squeak',
+  };
+  const anchors = [];
+  let anchorsInit = false;
+
+  function panNode(p){
+    if (!ctx.createStereoPanner) return master;
+    const pn = ctx.createStereoPanner();
+    pn.pan.value = clamp(p, -1, 1);
+    pn.connect(master);
+    return pn;
+  }
+  function tone(type, f0, f1, t, dur, v, pan, filter){
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur * 0.9);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(v, t + Math.min(0.03, dur * 0.2));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g);
+    if (filter){
+      const f = ctx.createBiquadFilter();
+      f.type = filter[0]; f.frequency.value = filter[1];
+      g.connect(f).connect(panNode(pan));
+    } else {
+      g.connect(panNode(pan));
+    }
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  function playAnimal(kind, pan, v){
+    const t0 = ctx.currentTime + 0.02;
+    switch (kind){
+      case 'quack':
+        tone('sawtooth', 430, 290, t0, 0.13, v, pan, ['bandpass', 950]);
+        tone('sawtooth', 400, 270, t0 + 0.17, 0.13, v * 0.9, pan, ['bandpass', 900]);
+        break;
+      case 'roar':
+        tone('sawtooth', 96, 62, t0, 1.35, v, pan, ['lowpass', 420]);
+        tone('square', 48, 40, t0, 1.30, v * 0.5, pan, ['lowpass', 200]);
+        break;
+      case 'cluck':
+        for (let k = 0; k < 3; k++) tone('square', 760 - k * 60, 520, t0 + k * 0.11, 0.07, v * 0.8, pan, ['bandpass', 1200]);
+        break;
+      case 'bleat':
+        tone('sine', 520, 430, t0, 0.45, v, pan);
+        break;
+      case 'hoot':
+        tone('sine', 392, 370, t0, 0.28, v, pan);
+        tone('sine', 392, 350, t0 + 0.42, 0.34, v, pan);
+        break;
+      case 'yip':
+        tone('sine', 880, 1350, t0, 0.09, v * 0.9, pan);
+        break;
+      case 'gull':
+        tone('sawtooth', 1250, 780, t0, 0.22, v * 0.7, pan, ['bandpass', 1500]);
+        tone('sawtooth', 1150, 700, t0 + 0.30, 0.26, v * 0.7, pan, ['bandpass', 1400]);
+        break;
+      case 'squeak':
+        tone('sine', 1750, 2100, t0, 0.07, v * 0.6, pan);
+        break;
+      case 'chirp2':
+        tone('sine', 3200, 2400, t0, 0.08, v * 0.7, pan);
+        break;
+    }
+  }
+  function initAnchors(){
+    if (anchorsInit) return;
+    anchorsInit = true;
+    const dragons = [];
+    if (typeof dragonMain !== 'undefined' && dragonMain) dragons.push(dragonMain);
+    if (typeof dragonFar !== 'undefined' && dragonFar) dragons.push(dragonFar);
+    for (const D of dragons){
+      anchors.push({ kind: 'roar', getPos: () => D.group.position, range: 120, cd: 2 + Math.random() * 6, cdMax: 8 + Math.random() * 7, v: 0.10 });
+    }
+    if (typeof dPos !== 'undefined' && typeof DUCK_N !== 'undefined'){
+      for (let i = 0; i < DUCK_N; i += 11){          // 44마리 중 4마리 표본
+        const i3 = i * 3;
+        anchors.push({ kind: 'quack', getPos: () => ({ x: dPos[i3], y: dPos[i3 + 1], z: dPos[i3 + 2] }), range: 24, cd: Math.random() * 4, cdMax: 3.5 + Math.random() * 4, v: 0.055 });
+      }
+    }
+    // GLB 동물: p13 로드 훅(__addAnimalAnchor)으로 등록됨
+  }
+  function addAnimalAnchor(obj){
+    const kind = GLTF_ANIMAL[obj.name];
+    if (!kind) return;
+    const p = obj.position;
+    anchors.push({ kind, getPos: () => p, range: 22, cd: 1 + Math.random() * 5, cdMax: 4 + Math.random() * 5, v: 0.05 });
+  }
+  window.__addAnimalAnchor = addAnimalAnchor;   // p13 GLB 로드 훅
+  function updateAnimals(riderPos, heading, dt){
+    if (!started || !ctx || !enabled) return;
+    initAnchors();
+    const rx = Math.cos(heading), rz = -Math.sin(heading);   // 우측 벡터 (팬 계산)
+    for (const a of anchors){
+      a.cd -= dt;
+      if (a.cd > 0) continue;
+      const p = a.getPos();
+      const dx = p.x - riderPos.x, dz = p.z - riderPos.z;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d > a.range) continue;
+      const pan = clamp((dx * rx + dz * rz) / Math.max(d, 0.001), -1, 1) * 0.85;
+      const vol = a.v * (0.75 + Math.random() * 0.5) * Math.pow(1 - d / a.range, 1.3);
+      playAnimal(a.kind, pan, vol);
+      a.cd = a.cdMax * (0.7 + Math.random() * 0.7);
+    }
+  }
+
   // p9 루프에서 호출: 속도/도로 여부로 볼륨 조정
   function update(dt, speed, onRoad){
     if (!started || !ctx) return;
@@ -110,6 +279,6 @@ const AudioSys = (() => {
     return enabled;
   }
 
-  return { start, update, toggle, get enabled(){ return enabled; }, get started(){ return started; } };
+  return { start, update, toggle, updateAnimals, get enabled(){ return enabled; }, get started(){ return started; } };
 })();
 window.__audio = AudioSys;

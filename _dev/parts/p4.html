@@ -81,14 +81,14 @@ const grassMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
 
   grassMat.colorNode = Fn( () => {
     const t = CL(positionLocal.y, 0, 1);
-    const root = color(0x39541F), tip = color(0x9CC25A), tipDry = color(0xC9BC68);
+    const root = color(0x64834f), tip = color(0x9bb071), tipDry = color(0xc9b590);   // STEP 4: 팔레트 grassDark/grassLight/path
     let c = LP(root, tip, CL(t.mul(1.2).add(aRdN.mul(0.22)), 0, 1));
     c = LP(c, tipDry, CL(S(0.74, 0.94, aRdN).mul(t), 0, 1).mul(0.65));
-    c = c.mul(float(0.9).add(mx_noise_float(vec3(aPosN.x, 0, aPosN.z).mul(0.45), 0.16, 0)));
+    // STEP 4: 블레이드별 위치 노이즈 제거(평탄 색면 — 규칙 5)
     // 역광 서브서피스 근사
     const toCam = vec3(cameraPosition.x, 0, cameraPosition.z).sub(vec3(aPosN.x, 0, aPosN.z)).normalize();
     const back = CL(toCam.x.mul(-SUN_DIR.x).add(toCam.z.mul(-SUN_DIR.z)), 0, 1);
-    c = LP(c, color(0xD9E96E), back.mul(0.32).mul(t));
+    c = LP(c, color(0x9bb071), back.mul(0.32).mul(t));   // STEP 4: 역광 → grassLight
     return c;
   })();
   grassMat.roughnessNode = F(0.86);
@@ -100,6 +100,7 @@ const grassMat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
   })();
 }
 const grassMesh = new THREE.Mesh(GRASS.geo, grassMat);
+grassMesh.userData.noReskin = true;   // STEP 4: 커스텀 TSL 인스턴싱 — 재질 교체 시 인스턴스 속성 죽음; colorNode를 팔레트로 재택색
 grassMesh.frustumCulled = false;
 grassMesh.receiveShadow = true;
 scene.add(grassMesh);
@@ -270,16 +271,17 @@ function grassProcessPending(budget = 3000){
 
   const flowerMesh = new THREE.Mesh(fg, flowerMat);
   flowerMesh.name = 'flowers';
+  flowerMesh.userData.noReskin = true;   // STEP 4: 커스텀 TSL 인스턴싱( instance별 꽃잎 색) — 재질 교체 금지
   flowerMesh.frustumCulled = false;
   scene.add(flowerMesh);
 
   // 배치: 길 가장자리 띠(6~11.5m) + 노이즈 군집 들판
   const fr = mulberry32((SEED ^ 0xF1A4) >>> 0);
-  const PALETTE = [
-    [0.86, 0.17, 0.12],   // 양귀비 red
-    [0.95, 0.93, 0.86],   // 데이지 white
-    [0.95, 0.78, 0.16],   // 노란 꽃
-    [0.56, 0.36, 0.76],   // 루핀 purple
+  const PALETTE = [   // STEP 4: 팔레트 Colors linear 변환 (red/hat/roof) — 고채도 진정
+    [0.552, 0.095, 0.070],   // 양귀비 → red #c4574b
+    [0.95, 0.93, 0.86],      // 데이지 white (cloud에 이미 근접 — 유지)
+    [0.651, 0.376, 0.107],   // 노란 꽃 → hat #d3a55c
+    [0.093, 0.162, 0.262],   // 루핀 → roof #56708c
   ];
   let placed = 0, tries = 0;
   while (placed < FLOWER_N && tries < FLOWER_N * 60){
@@ -322,15 +324,15 @@ const SPECIES = [
   { name:'oak', bark:0x5A4632,
     gen:{ seed:SEED+11, levels:4, children:[3,9,7], branchAngle:[40,52,60], lengthRatio:0.60,
           trunkLength:6.2, trunkRadius:0.40, upPull:0.32, droop:0.06, rootFlare:0.7 },
-    leaf:{ tint:0x6FA33E, size:[0.7,1.15], count:480, crownY:0.78, crownR:4.6 } },
+    leaf:{ tint:0x5f8a5a, size:[0.7,1.15], count:480, crownY:0.78, crownR:4.6 } },   // STEP 4: 팔레트 leafA
   { name:'pine', bark:0x4A3828,
     gen:{ seed:SEED+22, levels:5, children:[2,5,5], branchAngle:[52,62,70], lengthRatio:0.52,
           trunkLength:8.5, trunkRadius:0.28, upPull:0.58, droop:0.015, rootFlare:0.6 },
-    leaf:{ tint:0x3E6B33, size:[0.55,0.88], count:380, crownY:0.66, crownR:3.1, cone:true } },
+    leaf:{ tint:0x4c7350, size:[0.55,0.88], count:380, crownY:0.66, crownR:3.1, cone:true } },   // STEP 4: 팔레트 leafC
   { name:'birch', bark:0x9A8F7A,
     gen:{ seed:SEED+33, levels:4, children:[3,8,6], branchAngle:[36,48,56], lengthRatio:0.58,
           trunkLength:7.2, trunkRadius:0.21, upPull:0.42, droop:0.05, rootFlare:0.4 },
-    leaf:{ tint:0x8FB84A, size:[0.6,1.0], count:360, crownY:0.74, crownR:3.8 } },
+    leaf:{ tint:0x77a062, size:[0.6,1.0], count:360, crownY:0.74, crownR:3.8 } },   // STEP 4: 팔레트 leafB
 ];
 for (const sp of SPECIES){
   const g = new TreeGenerator();
@@ -526,6 +528,7 @@ await tick();
     rockSpots.push({ x, h, z, s:0.45+rng()*1.75, sy:0.55+rng()*0.6, rot:rng()*6.283 });
   }
   const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockSpots.length);
+  rocks.name = 'rocks';   // STEP 4: 리스킨 이름 키(NAME_PAL stone)
   rockSpots.forEach((rk, i) => {
     pv.set(rk.x, rk.h - 0.22*rk.s, rk.z); q4.setFromAxisAngle(upV, rk.rot); sv.set(rk.s, rk.s*rk.sy, rk.s);
     m4.compose(pv, q4, sv); rocks.setMatrixAt(i, m4);

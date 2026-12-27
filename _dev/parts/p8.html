@@ -1,26 +1,73 @@
-/* ================= 10. POST PROCESSING (P4-6 / STEP 3) =================
- * STEP 3(가이드 5장): 채도·워밍·비네팅·블룸 색보정 제거 — 규칙 5(후처리로 화면 개선 금지).
- * 남는 것: pass(scene) → renderOutput(ACESFilmic+노출+sRGB) → FXAA.
- * 캡처(__shot)는 파이프라인을 우회하고 직접 렌더하므로 captures에는 영향 없음 —
- * 이 변경은 사용자 실기(게임플레이 렌더)의 화질 규칙 정리다.
+/* ================= 10. STYLE & INK PIPELINE (STEP 4 — 가이드 §5 화풍 교체) =================
+ * STEP 3의 FXAA 후처리 대체: 툰 재질(ink/soft/inkDS) + 씬 리스킨(paint→팔레트칸 + 재질 교체)
+ * + 화면공간 잉크 외곽선 파이프라인. 렌더 호출은 p9에서 inkPipe.render().
+ * 매핑 우선순위: 재질 신원(최상위 const) > 이름(exact > prefix) > material.color 최근접 > 기본 stone.
+ * 커스텀 TSL 인스턴싱(풀·꽃·잎카드)은 재질 교체 시 인스턴스 속성이 죽으므로 스킵 — 색만 팔레트로 재택색(p4).
  */
-import { renderOutput } from 'three/tsl';
-import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+const ink = toonMaterial();
+const soft = toonMaterial({ ink: 0, side: THREE.DoubleSide });
+const inkDS = toonMaterial({ side: THREE.DoubleSide });   // DoubleSide 실루엣(망토·날개·깃발)
 
-let renderPipeline = null;
-if (Q.post){
-  try {
-    renderPipeline = new THREE.RenderPipeline(renderer);
-    const scenePass = pass(scene, camera);
-    const sceneColor = scenePass.getTextureNode();
-    renderPipeline.outputColorTransform = false;      // renderOutput이 톤매핑+색공간 처리
-    const outPass = renderOutput(sceneColor);
-    renderPipeline.outputNode = fxaa(outPass);
-    console.log('[ELDERIA] post: fxaa only (grade/bloom/vignette removed — STEP 3)');
-  } catch (e){
-    renderPipeline = null;
-    console.warn('[ELDERIA] post-processing failed → direct render:', e && e.message);
-  }
-} else {
-  console.log('[ELDERIA] post: OFF (Q.post=false)');
+/* ---- 재질 신원 맵 (최상위 const만 — 블록 스코프 재질은 이름 맵으로) ---- */
+const MAT_PAL = new Map([
+  // p6 자전거/라이더 (rollMat/reflMat/fenderMat/lensMat은 블록 스코프 → NAME_PAL의 bike_* 이름으로)
+  [frameMat,'bike'], [chromeMat,'metal'], [tireMat,'tire'], [saddleMat,'bag'], [clothMat,'shirt'],
+  [pantsMat,'pants'], [bootMat,'shoe'], [hatMat,'hat'], [leatherMat,'bag'], [hairMat,'hair'],
+  [skinMat,'skin'], [capeMat,'red'],
+  // p5 성/마을 (mergeInto: 재질별 1머지 — 벽돌 패턴 colorNode는 평탄 팔레트색으로 대체)
+  [stoneMat,'stone'], [slateMat,'roof'], [plasterMat,'stoneLight'], [woodMat,'wood'], [darkMat,'dark'], [flagMat,'red'],
+  // p7 떼
+  [duckBodyMat,'stone'], [duckHeadMat,'leafC'], [duckBeakMat,'hat'], [pteroBodyMat,'bag'], [pteroWingMat,'bag'],
+]);
+const MAT_DS = new Set([flagMat, pteroWingMat]);      // 원본 DoubleSide → inkDS
+const MAT_SKIP = new Set([grassMat, leafMat]);        // 커스텀 TSL 인스턴싱 — 재질 교체 금지
+
+/* ---- 이름 맵 (블록/클래스 스코프 재질 + GLB 비동기) ---- */
+const NAME_PAL = {
+  water:'sea', pond_water:'sea', pond_reeds:'leafC', pond_lilypads:'leafA', rocks:'stone',
+  swim_ducks:'shirt',
+  dragon_body:'bag', dragon_head:'bag', dragon_wingL:'bag', dragon_wingR:'bag',
+  dragon_humerus:'bag', dragon_forearm:'bag', dragon_membrane:'red', dragon_eyes:'hat',
+  butterfly_L:'hat', butterfly_R:'hat',
+  rider_eyes:'dark', rider_nose:'skin', rider_hatband:'red',
+  bike_bedroll:'path', bike_reflector:'red', bike_fenderR:'bike', bike_fenderF:'bike', bike_lamp_lens:'shirt',
+  gltf_fox:'red', gltf_bunny:'shirt', gltf_chicken:'shirt', gltf_deer:'bag', gltf_reindeer:'bag',
+  gltf_owl:'bag', gltf_bird:'shirt', gltf_seagull:'cloud', gltf_pine_tree:'leafC', gltf_tree_large:'leafA',
+  gltf_flowers:'red', gltf_fantasy_cart:'wood', gltf_dragon:'leafC',
+};
+const NAME_PREFIX = [['rider_foot_','shoe'], ['rider_hand_','skin']];
+const NAME_SOFT = new Set(['water', 'pond_water']);
+const NAME_DS = new Set(['rider_cape', 'butterfly_L', 'butterfly_R', 'dragon_membrane']);
+const NAME_SKIP = new Set(['flowers']);
+
+function prefixPal(name) {
+  if (!name) return null;
+  for (const [p, pal] of NAME_PREFIX) if (name.startsWith(p)) return pal;
+  return null;
 }
+function reskinOne(o, forcePal) {
+  if (!o || !o.userData || o.userData.noReskin) return;
+  if (!(o.isMesh || o.isInstancedMesh)) return;
+  const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+  if (mat && MAT_SKIP.has(mat)) return;
+  if (o.name && NAME_SKIP.has(o.name)) return;
+  const pal = forcePal || (mat && MAT_PAL.get(mat)) || (o.name && NAME_PAL[o.name]) || prefixPal(o.name)
+    || (mat && mat.color && mat.color.isColor ? nearestPal(mat.color) : null) || 'stone';
+  if (!o.geometry.userData.painted && o.geometry.attributes.position) {
+    paintIndexed(o.geometry, pal);
+    o.geometry.userData.painted = true;
+  }
+  const isSoft = (o.name && NAME_SOFT.has(o.name)) || o.userData.soft;
+  const isDS = !isSoft && (MAT_DS.has(mat) || (o.name && NAME_DS.has(o.name)) || o.userData.ds);
+  o.material = isSoft ? soft : (isDS ? inkDS : ink);
+}
+function reskinRoot(root) { root.traverse(reskinOne); }
+window.__reskinGltf = reskinRoot;   // p13: GLB 비동기 로드 완료 시 호출
+
+reskinRoot(scene);
+// 나무: TreeGenerator 줄기+가지(블록 스코프 재질) — SPECIES 신원으로 trunk 처리
+if (typeof SPECIES !== 'undefined') for (const sp of SPECIES) if (sp.im) reskinOne(sp.im, 'trunk');
+
+const { pipe: inkPipe, params: inkParams, updateCamera } = createInkPipeline(renderer, scene, camera);
+updateCamera();
+console.log('[ELDERIA] STEP 4: toon reskin + ink pipeline ON');

@@ -34,7 +34,8 @@ terrainGeo.deleteAttribute('uv');
 }
 
 /* ---- 지형 TSL 재질: 높이+경사 블렌딩, 평탄 색면·거칠기, 도로 마스크 (STEP 3: 절차적 노이즈 제거) ---- */
-const terrainMat = new THREE.MeshStandardNodeMaterial();
+const terrainMat = toonMaterial({ ink: 0 });   // STEP 4: 툰 — zone colorNode(아래)가 색 결정
+terrainMat.map = null;                         // 팔레트 맵 off (colorNode zone 색 사용)
 {
   const uvcRoad = worldToTex(positionWorld.x, positionWorld.z);
   const roadTex = texture(rTex, uvcRoad);
@@ -50,78 +51,69 @@ const terrainMat = new THREE.MeshStandardNodeMaterial();
   const sM = S(33, 38, pW.y).mul(float(1).sub(S(0.42, 0.58, slope))); // 눈
 
   terrainMat.colorNode = Fn( () => {
-    const sandDry = color(0xDCC394), sandWet = color(0xA28A5C);
+    const sandDry = color(0xc9b590), sandWet = color(0xb39d79);   // STEP 4: 팔레트 path/pathDark
     let c = LP(sandWet, sandDry, S(0.1, 1.9, pW.y));            // 수선 경사만 (노이즈 없음)
-    c = LP(c, color(0x55813A), gM);                             // 잔디 단색면
-    c = LP(c, color(0x8A8378), rM);                             // 바위 단색면
-    c = LP(c, color(0xE9EDF0), sM);                             // 눈 단색면
+    c = LP(c, color(0x7f9c62), gM);                             // 잔디 단색면 (STEP 4: 팔레트 grass)
+    c = LP(c, color(0x8f9186), rM);                             // 바위 단색면 (STEP 4: 팔레트 stoneDark)
+    c = LP(c, color(0xf4f5ef), sM);                             // 눈 단색면 (STEP 4: 팔레트 cloud)
     // 도로: 다진 흙 단색 + 바퀴 자국(어둡고 매끈 — 구조 디테일이라 유지)
     const rut = CL(trackM.mul(1.25), 0, 1);
-    const rutted = color(0x9A7B52).mul(float(1).sub(rut.mul(0.24)));
+    const rutted = color(0xb39d79).mul(float(1).sub(rut.mul(0.24)));   // STEP 4: 도로 = 팔레트 pathDark
     const rm = CL(roadM.mul(1.12), 0, 1);
     c = LP(c, rutted, rm.mul(float(0.95)));
     return c;
   })();
 
-  terrainMat.roughnessNode = Fn( () => {
-    let r = F(0.93);
-    r = LP(r, F(0.80), rM);
-    r = LP(r, F(0.62), S(2.2, 0.6, pW.y));          // 젖은 모래
-    r = LP(r, F(0.55), sM);
-    r = LP(r, F(0.72), CL(roadM.mul(1.15), 0, 1));  // 다진 도로
-    r = LP(r, F(0.52), CL(trackM.mul(1.25), 0, 1)); // 자국은 매끈 (자갈 압착)
-    return r;
-  })();
-  terrainMat.metalnessNode = F(0);
-  // STEP 3: 절차적 범프 노멀 제거 — 지형 정점 노멀만 사용(얼룩진 범프 조명 제거)
+  // STEP 4: roughness/metalness 제거(툰 재질 미사용) — STEP 3 범프 노멀 제거 유지
 }
+paintIndexed(terrainGeo, 'grass');   // STEP 4: UV를 풀칸에 베이크(mrtNode uv() 요건) — zone 색은 colorNode가 결정
 const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+terrain.userData.noReskin = true;    // STEP 4: p3가 재질을 직접 관리(툰+zone colorNode) — 리스킨 트래버설 스킵
 terrain.castShadow = true;
 terrain.receiveShadow = true;
 scene.add(terrain);
 setProgress(0.5, '지형 재질 완료');
 await tick();
 
-/* ---- 바다: 불투명, 수심 색 + 해안 거품 + 2겹 흐르는 노멀 ---- */
+/* ---- 바다: toon + 파도 (r4 피드백: 단색 금지 — 출렁임 + 물결 명암/색 밴드) ----
+   TEST_MODE는 TSL time을 동결(p9:20) → 캡처 결정론 유지. 파도: 사인 2겹 λ≈209/85m. */
 {
-  const waterGeo = new THREE.PlaneGeometry(6000, 6000, 96, 96);
+  const waterGeo = new THREE.PlaneGeometry(6000, 6000, 256, 256);
   waterGeo.rotateX(-Math.PI/2);
-  const waterMat = new THREE.MeshStandardNodeMaterial();
-  waterMat.side = THREE.FrontSide;
-
-  const wvH = p => mx_noise_float(p.mul(0.085).add(V3(time.mul(0.5), 0, time.mul(0.34))), 0.6, 0)
-                       .add(mx_noise_float(p.mul(0.021).sub(V3(time.mul(0.16), 0, time.mul(0.11))), 0.95, 0));
-  const we = 0.7;
+  const seaMat = toonMaterial({ ink: 0 });
+  seaMat.map = null;                          // 팔레트 맵 off — colorNode가 바다색 직접
+  // 파도 높이장: 사선 2성분 (λ≈190m 진폭 1.25 + λ≈85m 진폭 0.5) — 셀 23.4m → 8.1/3.6셀
+  // 사선 혼합: 동결 phase(t=0)에서도 축정렬 격자 대신 물마루가 흩어져 보인다. 게임에선 time이 흘러 파도 이동.
+  const wH = p => sin(p.x.mul(0.030).add(p.z.mul(0.014)).add(time.mul(0.30)))
+    .mul(cos(p.z.mul(0.026).sub(p.x.mul(0.010)).sub(time.mul(0.22)))).mul(1.25)
+    .add(sin(p.x.mul(0.058).sub(p.z.mul(0.046)).add(time.mul(0.50)))
+      .mul(cos(p.x.mul(0.030).add(p.z.mul(0.062)).sub(time.mul(0.41)))).mul(0.5));
+  const we = 1.2;
   const wpW = positionWorld;
-  const wdx = wvH(wpW.add(V3(we,0,0))).sub(wvH(wpW.add(V3(-we,0,0)))).div(2*we);
-  const wdz = wvH(wpW.add(V3(0,0,we))).sub(wvH(wpW.add(V3(0,0,-we)))).div(2*we);
-
-  waterMat.colorNode = Fn( () => {
-    const uvc = worldToTex(wpW.x, wpW.z);
-    const terrH = texture(hTex, uvc).r.mul(F(H_MAX-H_MIN)).add(F(H_MIN));
-    const depth = terrH.mul(-1);                       // 해저 아래 양수
-    const shallow = S(7.5, 0.3, depth);
-    let c = LP(color(0x11395C), color(0x2F948B), shallow);
-    c = LP(c, color(0x1D5E77), S(30, 4, depth).mul(0.4)); // 중간 수심 톤
-    // 해안 거품: 얕은 대역 × 움직이는 노이즈
-    const foamN = mx_noise_float(wpW.mul(0.55).add(V3(time.mul(0.4), 0, time.mul(0.26))), 0.5, 0.5);
-    const foam = CL(S(1.6, 0.12, depth.add(mx_noise_float(wpW.mul(0.13), 0.3, 0))), 0, 1)
-                 .mul(S(0.38, 0.72, foamN));
-    c = LP(c, color(0xF4F0E4), CL(foam.mul(0.9), 0, 1));
-    return c;
-  })();
-  waterMat.roughnessNode = F(0.075).add(mx_noise_float(wpW.mul(0.2).add(time.mul(0.3)), 0.05, 0));
-  waterMat.metalnessNode = F(0);
-  waterMat.normalNode = transformNormalToView(
-    normalWorld.add(V3(wdx.mul(-3.2), F(0), wdz.mul(-3.2))).normalize()
-  );
-  waterMat.positionNode = Fn( () => {
+  const wdx = wH(wpW.add(V3(we,0,0))).sub(wH(wpW.add(V3(-we,0,0)))).div(2*we);
+  const wdz = wH(wpW.add(V3(0,0,we))).sub(wH(wpW.add(V3(0,0,-we)))).div(2*we);
+  seaMat.positionNode = Fn(() => {
     const p = positionLocal;
-    const w = sin(p.x.mul(0.019).add(time.mul(0.8))).mul(cos(p.z.mul(0.016).sub(time.mul(0.62)))).mul(0.17);
-    return p.add(V3(F(0), w, F(0)));
+    return p.add(V3(F(0), wH(p), F(0)));
   })();
-
-  const water = new THREE.Mesh(waterGeo, waterMat);
+  seaMat.normalNode = transformNormalToView(                    // 물결 노멀 → 툰 명암 밴드 = 출렁임
+    normalWorld.add(V3(wdx.mul(-6.0), F(0), wdz.mul(-6.0))).normalize()
+  );
+  seaMat.colorNode = Fn(() => {                                 // 물마루 sea / 물바닥 seaDeep 2톤 + 물마루 거품선
+    const w = wH(positionLocal);
+    const hN = CL(w.mul(0.6), -1, 1).mul(0.5).add(0.5);
+    const c = LP(color(0x6fa9a8), color(0x578f95), hN);
+    const foam = CL(w.sub(0.10).mul(1.4), 0, 1).mul(0.95);      // 파고 0.10 이상 물마루에 거품
+    // 해안 거품: 수심 3m 이내 흰색 띠 — 해안 뷰에서 바다가 확실해 보이는 단서. 파동과 함께 맥동.
+    const uvc = worldToTex(wpW.x, wpW.z);
+    const terrH = texture(hTex, uvc).r.mul(F(H_MAX - H_MIN)).add(F(H_MIN));
+    const depth = terrH.mul(-1);
+    const shore = CL(F(1).sub(depth.mul(0.34)), 0, 1).mul(CL(w.add(0.15).mul(1.2), 0.55, 1));
+    return LP(c, color(0xdcebe4), CL(foam.add(shore), 0, 1));
+  })();
+  const water = new THREE.Mesh(waterGeo, seaMat);
+  water.name = 'water';
+  water.userData.noReskin = true;             // 재질은 p3 관리 — STEP 4 리스킨이 건너뜀
   water.position.y = 0;
   water.receiveShadow = true;
   scene.add(water);
