@@ -4,6 +4,16 @@ three.js로 만든 3D 자전거 타기 게임 — **ELDERIA(바람의 섬 · THE
 
 참조 게임의 화풍을 추출하거나 복제하지 않았다: 팔레트·재질·외곽선 파이프라인을 처음부터 재현했고, 모든 소리(BGM, 동물 울음)는 WebAudio로 절차적 합성했다.
 
+## 실행 화면
+
+![메인 진입 화면 — 타이틀과 섬 전경](images/intro.png)
+
+![게임 플레이 — 라이더와 세계](images/hero.png)
+
+![후방 시점 — 라이더와 요새 마을](images/back.png)
+
+![해안 주행 — 파도가 일렁이는 바다 전경](images/play2.png)
+
 ## 게임 실행 방법
 
 **요구 사항**: 최신 Chrome 또는 Edge(WebGPU 권장, 불가 시 WebGL2 백엔드로 자동 전환), 인터넷 연결(three.js를 CDN에서 로드), 임의의 정적 서버. 실행만으로는 별도 설치가 필요 없다 — 빌드 산출물이 `index.html` 하나다.
@@ -90,6 +100,7 @@ _dev/assets/cc0/         CC0 라이선스 GLB 모델 16종 (동물·식물·소�
 elderia_ref/             대상 화풍 참조 구현 + 검증 하네스 (capture/metrics/VLM)
 guide/                   단계 가이드와 참조 코드
 shot/                    진행 스크린샷 (r1~r4, 버그 보고 근거 포함)
+images/                  README용 스크린샷 — 진입 · 플레이 · 후방 시점
 NOTES.md                 단계별 작업 기록
 STATE.md                 인계/상태 문서
 ELDERIA_WORK.md          작업 가이드 (STEP 0~9)

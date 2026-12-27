@@ -4,6 +4,16 @@ three.js で作った 3D 自転車乗りゲーム — **ELDERIA(風の島 · THE
 
 参照ゲームのスタイルを抽出・複製することはない: パレット・マテリアル・輪郭線パイプラインを最初から再実装し、すべての音(BGM、動物の鳴き声)は WebAudio で手続き的に合成している。
 
+## 画面
+
+![メイン画面 — タイトルと島の全景](images/intro.png)
+
+![ゲームプレイ — ライダーと世界](images/hero.png)
+
+![後方視点 — ライダーと要塞の村](images/back.png)
+
+![海岸ライディング — 波が揺れる海](images/play2.png)
+
 ## ゲームの起動方法
 
 **必要環境**: 最新の Chrome または Edge(WebGPU 推奨、不可の場合は WebGL2 バックエンドへ自動切り替え)、インターネット接続(three.js を CDN から読み込む)、任意の静的サーバー。プレイだけなら別のインストールは不要 — ビルド成果物は `index.html` 一つである。
@@ -90,6 +100,7 @@ _dev/assets/cc0/         CC0 ライセンス GLB モデル 16 種(動物・植�
 elderia_ref/             対象スタイルの参照実装 + 検証ハーネス(capture/metrics/VLM)
 guide/                   ステップガイドと参照コード
 shot/                    進行スクリーンショット(r1~r4、バグ報告の根拠含む)
+images/                  README 用スクリーンショット — 入口・プレイ・後方視点
 NOTES.md                 ステップ別の作業記録
 STATE.md                 引き継ぎ/状態ドキュメント
 ELDERIA_WORK.md          作業ガイド(STEP 0~9)

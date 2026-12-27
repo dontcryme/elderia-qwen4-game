@@ -4,6 +4,16 @@
 
 没有提取或复制任何参照游戏的风格: 调色板、材质、描边管线全部从头重新实现, 所有声音(BGM、动物叫声)都用 WebAudio 程序化合成。
 
+## 游戏画面
+
+![主界面 — 标题与岛屿全景](images/intro.png)
+
+![游戏运行 — 骑手与世界](images/hero.png)
+
+![后方视角 — 骑手与要塞村庄](images/back.png)
+
+![海岸骑行 — 波浪起伏的海景](images/play2.png)
+
 ## 游戏运行方法
 
 **环境要求**: 最新版 Chrome 或 Edge(建议 WebGPU, 不可用时自动切换到 WebGL2 后端)、网络连接(three.js 从 CDN 加载)、任意静态服务器。仅游玩无需另行安装 — 构建产物就是一个 `index.html`。
@@ -90,6 +100,7 @@ _dev/assets/cc0/         CC0 许可 GLB 模型 16 种(动物、植物、道具)
 elderia_ref/             目标风格参照实现 + 验证工具链(capture/metrics/VLM)
 guide/                   步骤指南与参照代码
 shot/                    进度截图(r1~r4, 含漏洞报告依据)
+images/                  README 用截图 — 入口、游玩、后方视角
 NOTES.md                 分步工作记录
 STATE.md                 交接/状态文档
 ELDERIA_WORK.md          工作指南(STEP 0~9)

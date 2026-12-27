@@ -4,6 +4,16 @@ An experiment in following along to transform **ELDERIA (The Windward Isle)** �
 
 Nothing was extracted or copied from any reference game: the palette, materials, and outline pipeline were re-implemented from scratch, and every sound (BGM, animal calls) is procedurally synthesized with WebAudio.
 
+## Screens
+
+![Main entry screen — title and the isle](images/intro.png)
+
+![Gameplay — rider and world](images/hero.png)
+
+![Chase view — rider and the fortress village](images/back.png)
+
+![Coastal ride — open sea and rolling waves](images/play2.png)
+
 ## How to Run the Game
 
 **Requirements**: a recent Chrome or Edge (WebGPU recommended; it falls back to a WebGL2 backend automatically), an internet connection (three.js is loaded from a CDN), and any static server. No separate installation is needed just to play — the build artifact is a single `index.html`.
@@ -90,6 +100,7 @@ _dev/assets/cc0/         16 CC0-licensed GLB models (animals, plants, props)
 elderia_ref/             reference implementation of the target style + verification harness (capture/metrics/VLM)
 guide/                   step guide and reference code
 shot/                    progress screenshots (r1–r4, including bug-report evidence)
+images/                  README screenshots — entry, gameplay, chase view
 NOTES.md                 step-by-step work log
 STATE.md                 handoff/state document
 ELDERIA_WORK.md          the work guide (STEP 0–9)
